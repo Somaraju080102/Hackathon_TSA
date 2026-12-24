@@ -1,24 +1,27 @@
 """ServiceNow client for the handover app (read only).
 
-Pulls two sets of incidents for a shift:
-  1. every active incident for the assignment group
-  2. incidents resolved or closed during the shift window
+Pulls three sets of incidents for the assignment group:
+  1. open: active and not Resolved/Closed/Canceled, of any age (no shift time filter)
+  2. unassigned: the same, with assigned_to empty
+  3. closed: resolved or closed during the shift window
 and maps them to handover rows.
 
 Settings (Codespaces secrets / environment variables):
   SN_URL       https://devXXXXX.service-now.com   (no trailing slash needed)
   SN_USER      integration user (read-only roles are enough)
   SN_PASS      its password
-  SN_GROUP     optional, assignment group name to filter on
+  SERVICENOW_ASSIGNMENT_GROUP  assignment group name (required; SN_GROUP is still read as a fallback)
   SN_TZ        time zone set on the SN_USER profile in ServiceNow (default UTC).
                Date filters are written in that zone, so it must match.
   SN_RCA_FIELD field used as root cause (default close_code, e.g. u_root_cause on many instances)
   SN_FIX_FIELD field used as fix        (default close_notes)
   SN_MOCK=1    use the sample tickets below, no ServiceNow call
 """
+import logging
 import os
 import time
 from datetime import datetime
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
@@ -27,6 +30,12 @@ PAGE_SIZE = 200
 MAX_ROWS = 1000
 TIMEOUT = 20
 RESOLVED_STATES = {"resolved", "closed"}
+# Resolved (6) incidents stay active=true until they close, so "open" also excludes these states.
+NOT_OPEN_STATES = RESOLVED_STATES | {"canceled", "cancelled"}
+OPEN_FILTER = "^stateNOT IN6,7,8"      # 6 Resolved, 7 Closed, 8 Canceled
+
+log = logging.getLogger("handover.servicenow")
+
 
 # Sample tickets in the same shape ServiceNow's Table API returns (display values on)
 MOCK_TICKETS = [
@@ -67,7 +76,23 @@ def _cfg():
     if missing:
         raise ServiceNowError("ServiceNow settings are not set: " + ", ".join(missing))
     url = os.environ["SN_URL"].strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme and parts.netloc:      # a full page link pasted from the browser: keep only the site
+        url = f"{parts.scheme}://{parts.netloc}"
     return url, (os.environ["SN_USER"].strip(), os.environ["SN_PASS"].strip())
+
+
+def _group():
+    group = (os.environ.get("SERVICENOW_ASSIGNMENT_GROUP", "").strip()
+             or os.environ.get("SN_GROUP", "").strip())
+    if not group:
+        raise ServiceNowError("SERVICENOW_ASSIGNMENT_GROUP is not set")
+    return group
+
+
+def _still_open(tickets):
+    """Belt and braces for OPEN_FILTER: drop tickets whose state reads Resolved/Closed/Canceled."""
+    return [t for t in tickets if _s(t.get("state")).lower() not in NOT_OPEN_STATES]
 
 
 def _rca_field():
@@ -101,14 +126,14 @@ def _get(url, auth, params):
             time.sleep(2)
 
 
-def _query(table_url, auth, query, fields):
+def _query(table_url, auth, query, fields, display="true"):
     """All records for an encoded query, following pages until fewer than PAGE_SIZE come back."""
     out, offset = [], 0
     while offset < MAX_ROWS:
         r = _get(table_url, auth, {
             "sysparm_query": query,
             "sysparm_fields": fields,
-            "sysparm_display_value": "true",
+            "sysparm_display_value": display,
             "sysparm_exclude_reference_link": "true",
             "sysparm_limit": PAGE_SIZE,
             "sysparm_offset": offset,
@@ -126,23 +151,37 @@ def _query(table_url, auth, query, fields):
 
 
 def fetch_incidents(start=None, end=None):
-    """Raw incidents: all active ones, plus those resolved between start and end (if given)."""
+    """Raw incidents for the group: open and unassigned ones of any age, plus those
+    resolved or closed between start and end (if given)."""
     if os.environ.get("SN_MOCK") == "1":
         return [dict(t) for t in MOCK_TICKETS]
 
     url, auth = _cfg()
+    group = _group()
     table = f"{url}/api/now/table/incident"
     fields = ",".join(["number", "priority", "state", "short_description", "cmdb_ci",
                        "assigned_to", "resolved_at", _rca_field(), _fix_field()])
-    group = os.environ.get("SN_GROUP", "").strip()
-    gq = f"^assignment_group.name={group}" if group else ""
+    base = f"assignment_group.name={group}^active=true"
 
-    found = {t["number"]: t for t in _query(table, auth, f"active=true{gq}^ORDERBYpriority", fields)}
+    open_ = _still_open(_query(table, auth, f"{base}{OPEN_FILTER}^ORDERBYpriority", fields))
+    unassigned = _still_open(_query(table, auth, f"{base}^assigned_toISEMPTY{OPEN_FILTER}^ORDERBYpriority",
+                                    fields))
+    closed = []
     if start and end:
-        q = (f"stateIN6,7{gq}^resolved_atBETWEEN{_sn_time(start)}@{_sn_time(end)}"
+        q = (f"stateIN6,7^assignment_group.name={group}^resolved_atBETWEEN{_sn_time(start)}@{_sn_time(end)}"
              "^ORDERBYpriority")
-        for t in _query(table, auth, q, fields):
-            found[t["number"]] = t
+        closed = _query(table, auth, q, fields)
+
+    log.info("ServiceNow returned for group %r: open %d (unassigned %d), closed in shift %d",
+             group, len(open_), len(unassigned), len(closed))
+    if not open_ and not unassigned:
+        log.warning("ServiceNow returned no open tickets for group %r. If the group does have open "
+                    "tickets, check the roles and ACLs of the ServiceNow integration user "
+                    "(it needs read access to active incidents, e.g. itil or snc_read_only).", group)
+
+    found = {}
+    for t in open_ + unassigned + closed:
+        found[t["number"]] = t
     return list(found.values())
 
 
@@ -176,3 +215,60 @@ def to_row(t):
 
 def pull_incidents(start=None, end=None):
     return [to_row(t) for t in fetch_incidents(start, end) if _s(t.get("number"))]
+
+
+# ---------- writing the new owner back ----------
+def writeback_enabled():
+    return os.environ.get("SN_WRITEBACK", "0") == "1" and os.environ.get("SN_MOCK") != "1"
+
+
+def assign(owners, note):
+    """Set assigned_to and add a work note for {incident number: person's name}.
+    Only active incidents of the configured group are changed, and only to members of that group.
+    Returns (updated numbers, {number: why it was skipped})."""
+    url, auth = _cfg()
+    group = _group()
+    updated, skipped = [], {}
+
+    def first(table, query, fields):
+        found = _get(f"{url}/api/now/table/{table}", auth, {
+            "sysparm_query": query, "sysparm_fields": fields,
+            "sysparm_exclude_reference_link": "true", "sysparm_limit": 2}).json()["result"]
+        return found[0] if len(found) == 1 else None
+
+    # names are compared ignoring case and stray spaces ("Karthik " in ServiceNow is "Karthik" in the app)
+    try:
+        found = _query(f"{url}/api/now/table/sys_user_grmember", auth,
+                       f"group.name={group}^user.active=true", "user,user.name",
+                       display="false")
+        members = {m["user.name"].strip().lower(): m["user"] for m in found}
+    except (requests.RequestException, KeyError, TypeError, AttributeError):
+        log.warning("Could not read the members of group %r from ServiceNow", group)
+        return [], {number: "could not read the group members" for number in owners}
+
+    for number, name in owners.items():
+        try:
+            if "^" in number:                      # ^ would change the meaning of the query
+                skipped[number] = "unsupported character in number"
+                continue
+            member = members.get(name.strip().lower())
+            if not member:
+                skipped[number] = f"{name} is not a member of {group} in ServiceNow"
+                continue
+            ticket = first("incident", f"number={number}^assignment_group.name={group}^active=true",
+                           "sys_id,assigned_to")
+            if not ticket:
+                skipped[number] = f"not an active incident of {group}"
+                continue
+            if ticket.get("assigned_to") == member:
+                continue                           # already theirs, no note needed
+            r = requests.patch(f"{url}/api/now/table/incident/{ticket['sys_id']}", auth=auth, timeout=TIMEOUT,
+                               headers={"Accept": "application/json"},
+                               json={"assigned_to": member, "work_notes": note})
+            r.raise_for_status()
+            updated.append(number)
+        except (requests.RequestException, ValueError, KeyError) as e:
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            skipped[number] = f"ServiceNow refused the change ({code})" if code else "ServiceNow request failed"
+            log.warning("Could not assign %s in ServiceNow: %s", number, skipped[number])
+    return updated, skipped

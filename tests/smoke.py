@@ -1,7 +1,9 @@
 """End-to-end check of the ServiceNow -> Confluence sync against fake servers (no real accounts needed).
 Run from the repo root:  python -m tests.smoke
 """
+import logging
 import os
+import tempfile
 import threading
 import time
 from datetime import date
@@ -11,10 +13,26 @@ import uvicorn
 os.environ.update(
     CONF_URL="http://127.0.0.1:8099/wiki", CONF_EMAIL="a@b.c", CONF_TOKEN="x",
     CONF_SPACE="T", CONF_PARENT_ID="1",
-    SN_URL="http://127.0.0.1:8098", SN_USER="sync.user", SN_PASS="test-pass", SN_GROUP="App Support",
+    SN_URL="http://127.0.0.1:8098", SN_USER="sync.user", SN_PASS="test-pass", SERVICENOW_ASSIGNMENT_GROUP="App Support",
     SYNC_API_KEY="test-key", SHIFT_TZ="Asia/Kolkata",
+    DRAFT_DIR=tempfile.mkdtemp(), AUTO_DRAFT="0",
+    ROSTER_FILE=os.path.join(tempfile.mkdtemp(), "roster.json"), SN_WRITEBACK="0",
 )
 os.environ.pop("SN_MOCK", None)
+os.environ.pop("SN_GROUP", None)
+os.environ.pop("SHIFT_HOURS", None)
+
+
+class Grab(logging.Handler):
+    """Keeps the app's log lines so tests can check counts are logged and secrets are not."""
+    lines = []
+
+    def emit(self, record):
+        self.lines.append((record.levelname, record.getMessage()))
+
+
+logging.getLogger("handover").addHandler(Grab())
+logging.getLogger("handover").setLevel(logging.INFO)
 
 from tests import fake_confluence as fc            # noqa: E402
 from tests import fake_servicenow as fsn           # noqa: E402
@@ -38,9 +56,19 @@ def ok(name, cond):
         raise SystemExit(1)
 
 
-def inc(num, pri, desc, ci, who, state="In Progress", rca="", fix="", active=True):
+def inc(num, pri, desc, ci, who, state="In Progress", rca="", fix="", active=True, group="App Support"):
     return {"number": num, "priority": pri, "state": state, "short_description": desc, "cmdb_ci": ci,
-            "assigned_to": who, "close_code": rca, "close_notes": fix, "active": active}
+            "assigned_to": who, "close_code": rca, "close_notes": fix, "active": active, "group": group}
+
+
+def sections(body, shift):
+    """{section title: html} for one shift of a rendered page."""
+    part = body.split(f"<h2>{shift}</h2>")[1].split("<h2>")[0]
+    out = {}
+    for chunk in part.split("<h3>")[1:]:
+        title, _, rest = chunk.partition("</h3>")
+        out[title.split(" (")[0]] = rest
+    return out
 
 
 def saved(shift):
@@ -50,15 +78,15 @@ def saved(shift):
 
 # ---- shift windows
 s, e = sync.shift_window(date(2026, 12, 16), "Night")
-ok("night shift ends next morning", (s.day, s.hour, e.day, e.hour) == (16, 22, 17, 6))
+ok("night shift ends next morning", (s.day, s.hour, s.minute, e.day, e.hour, e.minute) == (16, 22, 30, 17, 6, 30))
 s, e = sync.shift_window(date(2026, 12, 16), "Morning")
-ok("morning shift 06-14 IST", (s.hour, e.hour, str(s.utcoffset())) == (6, 14, "5:30:00"))
+ok("morning shift 06:30-14:30 IST", (s.hour, s.minute, e.hour, e.minute, str(s.utcoffset())) == (6, 30, 14, 30, "5:30:00"))
 
 # ---- ServiceNow data for the Morning shift
 fsn.INCIDENTS[:] = [
     inc("INC0010101", "1 - Critical", "Portal login timeouts", "Member Portal", "Soma"),
     inc("INC0010102", "2 - High", "Claims API slow", "Claims API", "Ravi Kumar"),
-    inc("INC0010103", "3 - Moderate", "Disk 88 percent", "", ""),
+    inc("INC0010103", "3 - Moderate", "Disk 88 percent", "", None),   # ServiceNow sent null assigned_to
     inc("INC0010104", "3 - Moderate", "Batch late", "Batch Scheduler", "Soma", state="Resolved",
         rca="Upstream file late", fix="Re-ran batch", active=False),
     inc("INC0010105", "4 - Low", "Grafana panel empty", "Grafana", "Anita Rao", state="Resolved", active=False),
@@ -87,6 +115,13 @@ pid = next(iter(fc.PAGES))
 ok("page body has the table", "INC0010101" in fc.PAGES[pid]["body"] and "RESOLVED" in fc.PAGES[pid]["body"])
 ok("page shows State column", "<th>State</th>" in fc.PAGES[pid]["body"]
    and f"<td>{fsn.INCIDENTS[0]['state']}</td>" in fc.PAGES[pid]["body"])
+sec = sections(fc.PAGES[pid]["body"], "Morning")
+ok("page has Open, Unassigned, Closed sections", list(sec) == ["Open", "Unassigned", "Closed"])
+ok("unassigned ticket only under Unassigned", "INC0010103" in sec["Unassigned"]
+   and "INC0010103" not in sec["Open"] + sec["Closed"])
+ok("resolved tickets under Closed, not Open", "INC0010104" in sec["Closed"] and "INC0010105" in sec["Closed"]
+   and "INC0010104" not in sec["Open"])
+ok("sync returns section counts", j["sections"] == {"Open": 2, "Unassigned": 1, "Closed": 2})
 ok("incident labels set", {"handover-day", "inc0010101"} <= fc.LABELS[pid])
 q = [x[0] for x in fsn.CALLS]
 ok("group filter and resolved-window query sent", any("assignment_group.name=App Support" in x for x in q)
@@ -171,6 +206,10 @@ os.environ["SN_URL"] = "http://127.0.0.1:1"
 r = c.post(f"/sync/{DAY}/Night", headers=KEY)
 ok("ServiceNow down -> clear 502", r.status_code == 502 and "ServiceNow" in r.json()["detail"])
 os.environ["SN_URL"] = "http://127.0.0.1:8098"
+os.environ["SN_URL"] = "http://127.0.0.1:8098/now/workspace/dashboards/params/edit/false?x=1"
+r = c.post(f"/sync/{DAY}/Night/preview")
+ok("full page link in SN_URL still works", r.status_code == 200 and r.json()["pulled"] == 6)
+os.environ["SN_URL"] = "http://127.0.0.1:8098"
 del os.environ["SN_USER"]
 r = c.post(f"/sync/{DAY}/Night", headers=KEY)
 ok("missing ServiceNow settings -> 503", r.status_code == 503 and "SN_USER" in r.json()["detail"])
@@ -181,5 +220,144 @@ os.environ["SN_MOCK"] = "1"
 r = c.post("/sync/2026-12-17/Morning/preview", json={"rows": []})
 ok("SN_MOCK=1 works without ServiceNow", r.status_code == 200 and r.json()["pulled"] == len(sn.MOCK_TICKETS))
 del os.environ["SN_MOCK"]
+
+# ---- open / unassigned / closed queries for the group
+fsn.INCIDENTS[:] = [
+    inc("INC0020001", "2 - High", "Opened weeks ago, still open", "App", "Soma", state="On Hold"),
+    inc("INC0020002", "3 - Moderate", "Nobody has picked it up", "App", {"display_value": ""}, state="New"),
+    inc("INC0020003", "3 - Moderate", "Resolved, not closed yet", "App", "Ravi Kumar", state="Resolved",
+        rca="Cert expired", fix="Renewed cert", active=True),
+    inc("INC0020004", "1 - Critical", "Another team's ticket", "App", "Soma", group="Other Team"),
+]
+fsn.CALLS.clear()
+Grab.lines.clear()
+r = c.post("/sync/2026-12-18/Morning/preview", json={"rows": []})
+j = r.json()
+by = {x["incident"]: x for x in j["rows"]}
+q = [x[0] for x in fsn.CALLS]
+ok("open query sent", "assignment_group.name=App Support^active=true^stateNOT IN6,7,8^ORDERBYpriority" in q)
+ok("unassigned query sent",
+   "assignment_group.name=App Support^active=true^assigned_toISEMPTY^stateNOT IN6,7,8^ORDERBYpriority" in q)
+ok("closed query keeps the shift window", any(x.startswith("stateIN6,7^assignment_group.name=App Support^"
+                                                           "resolved_atBETWEEN") for x in q))
+ok("no time filter on open queries", all("resolved_at" not in x for x in q if "active=true" in x))
+ok("other group's ticket left out", r.status_code == 200 and "INC0020004" not in by)
+ok("old open ticket listed", "INC0020001" in by)
+ok("resolved-but-active ticket counted as Closed", j["sections"] == {"Open": 1, "Unassigned": 1, "Closed": 1})
+ok("python drops resolved/closed states from open", [t["number"] for t in sn._still_open(
+    [{"number": "A", "state": "Resolved"}, {"number": "B", "state": "Closed"}, {"number": "C", "state": "New"}])] == ["C"])
+body = cf._render({"shifts": {"Morning": j["rows"], "Afternoon": [], "Night": None}})
+sec = sections(body, "Morning")
+ok("open / unassigned / closed placed right", "INC0020001" in sec["Open"] and "INC0020002" in sec["Unassigned"]
+   and "INC0020003" in sec["Closed"] and "INC0020002" not in sec["Open"] and "INC0020003" not in sec["Open"])
+ok("empty section shows None", sections(body, "Afternoon") == {k: "<p>None</p>" for k in cf.SECTIONS})
+msgs = [m for _, m in Grab.lines]
+ok("section counts logged", any("sections: Open 1 | Unassigned 1 | Closed 1" in m for m in msgs))
+ok("no credentials in logs", not any("test-pass" in m or "sync.user" in m for m in msgs))
+ok("no zero-open warning when tickets exist", not any(lvl == "WARNING" for lvl, _ in Grab.lines))
+
+fsn.INCIDENTS[:] = [fsn.INCIDENTS[2] | {"active": False}]
+Grab.lines.clear()
+r = c.post("/sync/2026-12-18/Morning/preview", json={"rows": []})
+ok("zero open tickets -> permissions warning logged", r.status_code == 200 and any(
+    lvl == "WARNING" and "roles" in m for lvl, m in Grab.lines))
+
+del os.environ["SERVICENOW_ASSIGNMENT_GROUP"]
+r = c.post("/sync/2026-12-18/Morning/preview", json={"rows": []})
+ok("missing group -> clear 503", r.status_code == 503 and "SERVICENOW_ASSIGNMENT_GROUP" in r.json()["detail"])
+os.environ["SERVICENOW_ASSIGNMENT_GROUP"] = "App Support"
+
+# ---- handover draft: pull, assign, complete
+from app import draft  # noqa: E402
+
+D = "2027-01-20"
+day = date.fromisoformat(D)
+fsn.INCIDENTS[:] = [
+    inc("INC0030001", "1 - Critical", "Server down", "App", "Soma"),
+    inc("INC0030002", "3 - Moderate", "Slow report", "Reports", "Ravi Kumar"),
+]
+r = c.post(f"/draft/{D}/Afternoon/pull", json={})
+j = r.json()
+by = {x["incident"]: x for x in j["rows"]}
+ok("draft pulled for the incoming shift", r.status_code == 200 and j["from_shift"] == "Morning")
+ok("open tickets start unassigned, previous owner kept", by["INC0030001"]["assignee"] == cf.UNASSIGNED
+   and by["INC0030001"]["previous_assignee"] == "Soma")
+ok("draft writes nothing to Confluence", cf.load_day(day) is None)
+ok("draft is listed as pending", c.get("/drafts").json()[0] == {"day": D, "shift": "Afternoon"})
+r = c.post(f"/draft/{D}/Afternoon/complete", json={"rows": j["rows"]})
+ok("cannot complete with unassigned tickets", r.status_code == 422 and "INC0030001" in r.json()["detail"]
+   and cf.load_day(day) is None)
+
+by["INC0030001"]["assignee"] = "Anita"
+by["INC0030002"]["assignee"] = "Kiran"
+c.put(f"/draft/{D}/Afternoon", json={"rows": list(by.values()), "team": ["Anita", "Kiran"]})
+fsn.INCIDENTS.append(inc("INC0030003", "2 - High", "VPN drops", "VPN", "Soma"))
+j = c.post(f"/draft/{D}/Afternoon/pull", json={}).json()
+by = {x["incident"]: x for x in j["rows"]}
+ok("pulling again keeps assignments and team", by["INC0030001"]["assignee"] == "Anita"
+   and by["INC0030002"]["assignee"] == "Kiran" and j["team"] == ["Anita", "Kiran"])
+ok("new ticket is assigned to the team", by["INC0030003"]["assignee"] in ("Anita", "Kiran"))
+
+by["INC0030003"]["assignee"] = "Anita"
+by["INC0030002"].update(state="resolved", root_cause="Bad query", fix="Added index")
+r = c.post(f"/draft/{D}/Afternoon/complete", json={"rows": list(by.values())})
+ok("handover completes", r.status_code == 200 and r.json()["open"] == 2 and r.json()["resolved"] == 1)
+data = cf.load_day(day)
+ok("open tickets saved to the incoming shift",
+   {x["incident"] for x in data["shifts"]["Afternoon"]} == {"INC0030001", "INC0030003"})
+ok("resolved ticket saved to the shift that ended",
+   [x["incident"] for x in data["shifts"]["Morning"] if x["state"] == "resolved"] == ["INC0030002"])
+ok("draft removed after completion", c.get(f"/draft/{D}/Afternoon").json() == {"draft": None})
+
+j = c.post(f"/draft/{D}/Night/pull", json={}).json()
+ok("next handover starts unassigned again", all(x["assignee"] == cf.UNASSIGNED for x in j["rows"]
+   if x["incident"] == "INC0030001"))
+ok("shift order wraps across days", draft.previous_shift(day, "Morning")[1] == "Night"
+   and draft.next_shift(day, "Night") == (date(2027, 1, 21), "Morning"))
+from datetime import datetime  # noqa: E402
+ok("14:30 ends the morning shift", draft.last_ended(datetime.fromisoformat(f"{D}T14:30:00+05:30")) == (day, "Morning"))
+
+# ---- roster auto-assign and writing owners back to ServiceNow
+with open(os.environ["ROSTER_FILE"], "w", encoding="utf-8") as f:
+    f.write('{"Afternoon": ["Anita", "Kiran"]}')
+D = "2027-03-10"
+fsn.INCIDENTS[:] = [inc("INC0040001", "1 - Critical", "Server down", "App", "Soma"),
+                    inc("INC0040002", "2 - High", "VPN drops", "VPN", "Kiran"),
+                    inc("INC0040003", "3 - Moderate", "Slow report", "Reports", "Soma")]
+j = c.post(f"/draft/{D}/Afternoon/pull", json={}).json()
+by = {x["incident"]: x for x in j["rows"]}
+ok("roster fills the team", j["team"] == ["Anita", "Kiran"])
+ok("tickets auto-assigned, previous owner keeps theirs", by["INC0040002"]["assignee"] == "Kiran"
+   and {x["assignee"] for x in by.values()} == {"Anita", "Kiran"})
+ok("write-back off by default", j["writeback"] is False)
+
+os.environ["SN_WRITEBACK"] = "1"
+fsn.MEMBERS.clear()
+fsn.MEMBERS.update({"Anita ": "uid-anita"})     # trailing space, as real ServiceNow names can have
+fsn.PATCHES.clear()
+r = c.post(f"/draft/{D}/Afternoon/complete", json={"rows": list(by.values())})
+res = r.json()["servicenow"]
+mine = sorted(n for n, x in by.items() if x["assignee"] == "Anita")
+ok("owners written to ServiceNow", r.status_code == 200 and sorted(res["updated"]) == mine
+   and sorted(s for s, _ in fsn.PATCHES) == ["id-" + n for n in mine])
+ok("write-back sets owner and work note", all(b["assigned_to"] == "uid-anita" and "handover" in b["work_notes"]
+   for _, b in fsn.PATCHES))
+ok("non-member is skipped with a reason, handover still saved",
+   all("not a member" in why for why in res["skipped"].values()) and res["skipped"]
+   and cf.load_day(date.fromisoformat(D)) is not None)
+fsn.PATCHES.clear()
+j = c.post(f"/draft/{D}/Night/pull", json={"team": ["Anita"]}).json()
+ok("auto-assign on pull writes to ServiceNow at once", j["servicenow"]["updated"] and fsn.PATCHES
+   and cf.load_day(date.fromisoformat(D))["shifts"]["Night"] is None)
+fsn.PATCHES.clear()
+r = c.post(f"/draft/{D}/Night/assign", json={"rows": j["rows"], "team": ["Anita"]})
+ok("changing owners in the draft updates ServiceNow", r.status_code == 200
+   and len(r.json()["servicenow"]["updated"]) == len(fsn.PATCHES) > 0)
+fsn.PATCHES.clear()
+for x in j["rows"]:
+    x["assignee"] = cf.UNASSIGNED
+c.post(f"/draft/{D}/Night/assign", json={"rows": j["rows"], "team": []})
+ok("unassigned tickets are never written", not fsn.PATCHES)
+os.environ["SN_WRITEBACK"] = "0"
 
 print("ALL GOOD")

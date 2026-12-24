@@ -1,4 +1,4 @@
-import os, re, html, requests
+import logging, os, re, html, requests
 from datetime import date, timedelta
 
 from concurrent.futures import ThreadPoolExecutor
@@ -31,9 +31,14 @@ if MODE == "datacenter":
 else:
     S.auth = (os.environ["CONF_EMAIL"].strip(), os.environ["CONF_TOKEN"].strip())  # email + API token
 
+log = logging.getLogger("handover.confluence")
+
 PROP = "handover"
 SHIFTS = ["Morning", "Afternoon", "Night"]
 TITLE_FMT = "%B %d %Y"   # "November 30 2026" -> change to match your page titles
+SECTIONS = ("Open", "Unassigned", "Closed")
+UNASSIGNED = "(unassigned)"          # what the sync puts in Assigned To when ServiceNow has nobody
+CLOSED_SN_STATES = {"resolved", "closed", "canceled", "cancelled"}
 
 
 class Conflict(Exception):
@@ -73,94 +78,154 @@ def _state(r):
     return r.get("sn_state") or "Open"
 
 
+def _section(r):
+    """Closed if resolved in the app or in ServiceNow, else Unassigned if nobody has it, else Open."""
+    if r.get("state") == "resolved" or (r.get("sn_state") or "").strip().lower() in CLOSED_SN_STATES:
+        return "Closed"
+    if (r.get("assignee") or "").strip() in ("", UNASSIGNED):
+        return "Unassigned"
+    return "Open"
+
+
+def _table(rows):
+    out = ["<table><tbody><tr><th>Priority</th><th>Incident Number</th><th>State</th>"
+           "<th>Configuration Item</th><th>Current Status</th>"
+           "<th>Next Action</th><th>Assigned To</th></tr>"]
+    for r in rows:
+        status = _cell(r.get("status"))
+        if r.get("state") == "resolved":
+            status += (f"<br/><strong>RESOLVED.</strong> "
+                       f"<strong>Root cause:</strong> {_cell(r.get('root_cause'))}<br/>"
+                       f"<strong>Fix:</strong> {_cell(r.get('fix'))}")
+        out.append(f"<tr><td>{_cell(r.get('priority'))}</td><td>{_cell(r.get('incident'))}</td>"
+                   f"<td>{_cell(_state(r))}</td><td>{_cell(r.get('ci'))}</td><td>{status}</td>"
+                   f"<td>{_cell(r.get('next_action'))}</td><td>{_cell(r.get('assignee'))}</td></tr>")
+    out.append("</tbody></table>")
+    return "".join(out)
+
+
 def _render(data):
     parts = ["<p><em>Managed by the handover app. Please edit through the app, "
              "manual changes here will be overwritten.</em></p>"]
     for s in SHIFTS:
         rows = data["shifts"].get(s)
         parts.append(f"<h2>{s}</h2>")
-        if not rows:
+        if rows is None:
             parts.append("<p>No entries yet.</p>")
             continue
-        parts.append("<table><tbody><tr><th>Priority</th><th>Incident Number</th><th>State</th>"
-                     "<th>Configuration Item</th><th>Current Status</th>"
-                     "<th>Next Action</th><th>Assigned To</th></tr>")
-        for r in rows:
-            status = _cell(r["status"])
-            if r["state"] == "resolved":
-                status += (f"<br/><strong>RESOLVED.</strong> "
-                           f"<strong>Root cause:</strong> {_cell(r['root_cause'])}<br/>"
-                           f"<strong>Fix:</strong> {_cell(r['fix'])}")
-            parts.append(f"<tr><td>{_cell(r['priority'])}</td><td>{_cell(r['incident'])}</td><td>{_cell(_state(r))}</td>"
-                         f"<td>{_cell(r.get('ci'))}</td><td>{status}</td>"
-                         f"<td>{_cell(r['next_action'])}</td><td>{_cell(r.get('assignee'))}</td></tr>")
-        parts.append("</tbody></table>")
+        for sec in SECTIONS:
+            picked = [r for r in rows if _section(r) == sec]
+            parts.append(f"<h3>{sec} ({len(picked)})</h3>")
+            parts.append(_table(picked) if picked else "<p>None</p>")
     return "".join(parts)
 
 
 
+# ---------- pages and their stored data ----------
+# Confluence Cloud removed the old /rest/api/content page endpoints (410 Gone), so Cloud uses
+# /api/v2. Data Center has no v2 API and keeps the old ones. Search and labels are still v1 on both.
+CLOUD = MODE != "datacenter"
+V2 = f"{BASE}/api/v2"
+_space_ids = {}
+
+
+def _space_id():
+    """v2 wants the numeric space id, not the key. Looked up once."""
+    if SPACE not in _space_ids:
+        r = S.get(f"{V2}/spaces", params={"keys": SPACE})
+        r.raise_for_status()
+        res = r.json()["results"]
+        if not res:
+            raise ValueError(f"Confluence space not found (or no access): {SPACE}")
+        _space_ids[SPACE] = res[0]["id"]
+    return _space_ids[SPACE]
+
+
+def _check(r):
+    if r.status_code == 409:
+        raise Conflict()
+    r.raise_for_status()
+    return r
+
+
 def _find_page(day):
-    r = S.get(f"{BASE}/rest/api/content",
-                     params={"spaceKey": SPACE, "title": _title(day),
-                             "type": "page", "expand": "version"})
+    if CLOUD:
+        r = S.get(f"{V2}/pages", params={"space-id": _space_id(), "title": _title(day), "status": "current"})
+    else:
+        r = S.get(f"{BASE}/rest/api/content",
+                  params={"spaceKey": SPACE, "title": _title(day), "type": "page", "expand": "version"})
     r.raise_for_status()
     res = r.json()["results"]
     return res[0] if res else None
 
 
 def _create_page(day):
-    payload = {
-        "type": "page",
-        "title": _title(day),
-        "space": {"key": SPACE},
-        "ancestors": [{"id": PARENT}],
-        "body": {"storage": {"value": _render(_empty(day)), "representation": "storage"}},
-    }
-    r = S.post(f"{BASE}/rest/api/content", json=payload)
+    body = {"value": _render(_empty(day)), "representation": "storage"}
+    if CLOUD:
+        r = S.post(f"{V2}/pages", json={"spaceId": _space_id(), "status": "current", "title": _title(day),
+                                        "parentId": PARENT, "body": body})
+    else:
+        r = S.post(f"{BASE}/rest/api/content",
+                   json={"type": "page", "title": _title(day), "space": {"key": SPACE},
+                         "ancestors": [{"id": PARENT}], "body": {"storage": body}})
     r.raise_for_status()
     return r.json()
 
 
-def _get_data(page_id):
-    """Returns (data, property_version). (None, 0) if the page has no data yet."""
-    r = S.get(f"{BASE}/rest/api/content/{page_id}/property/{PROP}")
+def _get_prop(page_id):
+    """The page's stored handover data as Confluence returns it, or None."""
+    if CLOUD:
+        r = S.get(f"{V2}/pages/{page_id}/properties", params={"key": PROP})
+    else:
+        r = S.get(f"{BASE}/rest/api/content/{page_id}/property/{PROP}")
     if r.status_code == 404:
-        return None, 0
+        return None
     r.raise_for_status()
     j = r.json()
-    return j["value"], j["version"]["number"]
+    if CLOUD:
+        return j["results"][0] if j["results"] else None
+    return j
+
+
+def _get_data(page_id):
+    """Returns (data, property_version). (None, 0) if the page has no data yet."""
+    prop = _get_prop(page_id)
+    return (prop["value"], prop["version"]["number"]) if prop else (None, 0)
 
 
 def _write(page_id, title, page_version, data, prop_version):
-    if prop_version == 0:
-        r = S.post(f"{BASE}/rest/api/content/{page_id}/property",
-                          json={"key": PROP, "value": data})
-    else:
-        r = S.put(f"{BASE}/rest/api/content/{page_id}/property/{PROP}",
-                         json={"key": PROP, "value": data,
-                               "version": {"number": prop_version + 1}})
-    if r.status_code == 409:
-        raise Conflict()
-    r.raise_for_status()
+    prop = {"key": PROP, "value": data}
+    if prop_version:
+        prop["version"] = {"number": prop_version + 1}   # refused with 409 if someone saved since we read
+    body = {"value": _render(data), "representation": "storage"}
+    page = {"id": page_id, "title": title, "version": {"number": page_version + 1}}
 
-    body = {
-        "id": page_id,
-        "type": "page",
-        "title": title,
-        "version": {"number": page_version + 1},
-        "body": {"storage": {"value": _render(data), "representation": "storage"}},
-    }
-    r = S.put(f"{BASE}/rest/api/content/{page_id}", json=body)
-    if r.status_code == 409:
-        raise Conflict()
-    r.raise_for_status()
+    if CLOUD:
+        props = f"{V2}/pages/{page_id}/properties"
+        if prop_version:
+            current = _get_prop(page_id)
+            if current is None:
+                raise Conflict()
+            _check(S.put(f"{props}/{current['id']}", json=prop))
+        else:
+            _check(S.post(props, json=prop))
+        _check(S.put(f"{V2}/pages/{page_id}", json={**page, "status": "current", "body": body}))
+        return
+
+    content = f"{BASE}/rest/api/content/{page_id}"
+    if prop_version:
+        _check(S.put(f"{content}/property/{PROP}", json=prop))
+    else:
+        _check(S.post(f"{content}/property", json=prop))
+    _check(S.put(content, json={**page, "type": "page", "body": {"storage": body}}))
 
 
 def _add_labels(page_id, rows):
     names = {"handover-day"} | {_label(r["incident"]) for r in rows}
     labels = [{"prefix": "global", "name": n} for n in names if n]
-    S.post(f"{BASE}/rest/api/content/{page_id}/label", json=labels)
-
+    r = S.post(f"{BASE}/rest/api/content/{page_id}/label", json=labels)
+    if not r.ok:   # the shift itself is saved, but search will not find it
+        log.warning("Could not add labels to Confluence page %s: %s", page_id, r.status_code)
 
 
 def load_day(day):
@@ -253,8 +318,10 @@ def search_handovers(q=None, label=None, limit=10):
 
 
 def get_handover(page_id):
-    r = S.get(f"{BASE}/rest/api/content/{page_id}",
-                     params={"expand": "body.storage,metadata.labels"})
+    if CLOUD:
+        r = S.get(f"{V2}/pages/{page_id}", params={"body-format": "storage", "include-labels": "true"})
+    else:
+        r = S.get(f"{BASE}/rest/api/content/{page_id}", params={"expand": "body.storage,metadata.labels"})
     r.raise_for_status()
     return r.json()
 

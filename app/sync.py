@@ -20,6 +20,7 @@ Settings:
   SHIFT_HOURS  e.g. "Morning=06-14,Afternoon=14-22,Night=22-06" (default). A shift whose end hour
                is not after its start hour ends the next day.
 """
+import logging
 import os
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -30,7 +31,8 @@ from app import servicenow as sn
 SN_OWNED = ("priority", "ci", "status", "assignee", "sn_state")
 FLAG = "[Resolved in ServiceNow: add root cause and fix, then mark resolved]"
 NO_CI = "(no CI in ServiceNow)"
-NO_ASSIGNEE = "(unassigned)"
+NO_ASSIGNEE = cf.UNASSIGNED
+log = logging.getLogger("handover.sync")
 
 
 def _zone(var, default):
@@ -41,13 +43,19 @@ def _zone(var, default):
         raise ValueError(f"Unknown time zone in {var}: {name} (on Windows, install the tzdata package)")
 
 
+def _clock(text):
+    """"14" or "14:30" -> time."""
+    h, _, m = text.strip().partition(":")
+    return time(int(h) % 24, int(m or 0))
+
+
 def _hours():
-    raw = os.environ.get("SHIFT_HOURS", "Morning=06-14,Afternoon=14-22,Night=22-06")
+    raw = os.environ.get("SHIFT_HOURS", "Morning=06:30-14:30,Afternoon=14:30-22:30,Night=22:30-06:30")
     out = {}
     for part in raw.split(","):
         name, _, span = part.partition("=")
         a, _, b = span.partition("-")
-        out[name.strip()] = (int(a), int(b))
+        out[name.strip()] = (_clock(a), _clock(b))
     missing = [s for s in cf.SHIFTS if s not in out]
     if missing:
         raise ValueError("SHIFT_HOURS is missing: " + ", ".join(missing))
@@ -55,11 +63,11 @@ def _hours():
 
 
 def shift_window(day, shift):
-    """(start, end) as aware datetimes. Night 22-06 on Dec 16 = Dec 16 22:00 -> Dec 17 06:00."""
+    """(start, end) as aware datetimes. Night 22:30-06:30 on Dec 16 ends Dec 17 06:30."""
     tz = _zone("SHIFT_TZ", "Asia/Kolkata")
     a, b = _hours()[shift]
-    start = datetime.combine(day, time(a % 24), tz)
-    end = datetime.combine(day, time(b % 24), tz)
+    start = datetime.combine(day, a, tz)
+    end = datetime.combine(day, b, tz)
     if end <= start:
         end += timedelta(days=1)
     return start, end
@@ -123,6 +131,21 @@ def merge(current, pulled):
     return rows, stats
 
 
+def section_counts(rows):
+    """How many rows land in each Confluence section (Open / Unassigned / Closed)."""
+    counts = {s: 0 for s in cf.SECTIONS}
+    for r in rows:
+        counts[cf._section(r)] += 1
+    return counts
+
+
+def _log_sections(day, shift, rows):
+    counts = section_counts(rows)
+    log.info("%s %s sections: %s", day.isoformat(), shift,
+             " | ".join(f"{k} {v}" for k, v in counts.items()))
+    return counts
+
+
 def run_sync(day, shift, dry_run=False, base_rows=None):
     """Pull ServiceNow, merge and (unless dry_run) save to Confluence.
 
@@ -139,7 +162,8 @@ def run_sync(day, shift, dry_run=False, base_rows=None):
         if base_rows is None:
             base_rows = cf.get_shift(day, shift)["rows"]
         rows, stats = merge(base_rows, pulled)
-        return {**result, **stats, "rows": cf._sorted(rows), "page_url": None}
+        return {**result, **stats, "rows": cf._sorted(rows), "page_url": None,
+                "sections": _log_sections(day, shift, rows)}
 
     holder = {}
 
@@ -148,4 +172,5 @@ def run_sync(day, shift, dry_run=False, base_rows=None):
         return rows
 
     rows, url = cf.update_shift(day, shift, change)
-    return {**result, **holder["stats"], "rows": rows, "page_url": url}
+    return {**result, **holder["stats"], "rows": rows, "page_url": url,
+            "sections": _log_sections(day, shift, rows)}

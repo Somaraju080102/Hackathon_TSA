@@ -1,6 +1,8 @@
 import os
 import re
 import secrets
+import threading
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -10,12 +12,23 @@ from fastapi import Body, Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, field_validator, model_validator
 
+from app import draft as drafts
 from app.confluence import (SHIFTS, Conflict, get_shift, save_shift,
                             search_handovers, search_incidents, get_handover)
-from app.servicenow import ServiceNowError, pull_incidents
+from app.servicenow import ServiceNowError, pull_incidents, writeback_enabled
 from app.sync import run_sync
 
-app = FastAPI(title="Handover App")
+@asynccontextmanager
+async def lifespan(_app):
+    """Creates the handover draft at each shift end while the app is running (AUTO_DRAFT=0 turns it off)."""
+    stop = threading.Event()
+    if os.environ.get("AUTO_DRAFT", "1") != "0":
+        threading.Thread(target=drafts.run_timer, args=(stop,), daemon=True).start()
+    yield
+    stop.set()
+
+
+app = FastAPI(title="Handover App", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
 
 
@@ -26,6 +39,7 @@ class Row(BaseModel):
     status: str
     next_action: str = ""
     assignee: str = ""
+    previous_assignee: str = ""  # who had it before the handover
     sn_state: str = ""          # state in ServiceNow (New, In Progress, On Hold...), set by sync
     state: Literal["open", "resolved"] = "open"
     root_cause: str = ""
@@ -60,6 +74,12 @@ class ShiftIn(BaseModel):
         return self
 
 
+class DraftIn(BaseModel):
+    """Work in progress, so rows are not validated until the handover is completed."""
+    rows: list[dict] | None = None
+    team: list[str] | None = None
+
+
 def _day(s):
     try:
         return date.fromisoformat(s)
@@ -87,6 +107,9 @@ def _sn_errors(fn, *a, **kw):
         resp = e.response
         code = resp.status_code if resp is not None else "?"
         who = "ServiceNow" if resp is not None and "/api/now/" in resp.url else "Confluence"
+        if code == 401 and who == "ServiceNow":
+            raise HTTPException(502, "ServiceNow rejected the login for its API (401). If the same login works in a "
+                                     "browser, the instance is blocking basic authentication for this user's API calls.")
         if code in (401, 403):
             raise HTTPException(502, f"{who} rejected the login or permissions ({code}). Check the credentials.")
         raise HTTPException(502, f"{who} returned {code}")
@@ -118,6 +141,7 @@ def read_shift(day: str, shift: str):
 @app.get("/pull")
 def pull():
     """Active ServiceNow incidents only (kept for compatibility; the UI now uses /sync?dry_run=true)."""
+    print("I am pulling")
     return _sn_errors(pull_incidents)
 
 
@@ -139,6 +163,46 @@ def sync(day: str, shift: str, dry_run: bool = False):
 def write_shift(day: str, shift: str, body: ShiftIn):
     _sn_errors(save_shift, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
     return {"ok": True}
+
+
+@app.get("/drafts")
+def list_drafts():
+    return drafts.pending()
+
+
+@app.get("/draft/{day}/{shift}")
+def read_draft(day: str, shift: str):
+    data = drafts.load(_day(day), _shift(shift))
+    return {"draft": data and {**data, "writeback": writeback_enabled()}}
+
+
+@app.post("/draft/{day}/{shift}/pull")
+def pull_draft(day: str, shift: str, body: DraftIn = DraftIn()):
+    """Pull ServiceNow into the draft. Nothing is written to Confluence."""
+    return _sn_errors(drafts.pull, _day(day), _shift(shift), body.rows, body.team)
+
+
+@app.put("/draft/{day}/{shift}")
+def write_draft(day: str, shift: str, body: DraftIn):
+    return drafts.save(_day(day), _shift(shift), body.rows or [], body.team or [])
+
+
+@app.post("/draft/{day}/{shift}/assign")
+def assign_draft(day: str, shift: str, body: DraftIn):
+    """Owners changed: save the draft and update ServiceNow straight away (if SN_WRITEBACK=1)."""
+    return drafts.assign(_day(day), _shift(shift), body.rows or [], body.team or [])
+
+
+@app.delete("/draft/{day}/{shift}")
+def delete_draft(day: str, shift: str):
+    drafts.discard(_day(day), _shift(shift))
+    return {"ok": True}
+
+
+@app.post("/draft/{day}/{shift}/complete")
+def complete_draft(day: str, shift: str, body: ShiftIn):
+    """"Handover complete": validate and publish to Confluence."""
+    return _sn_errors(drafts.complete, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
 
 
 @app.get("/handover")

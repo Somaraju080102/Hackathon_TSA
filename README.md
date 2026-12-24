@@ -21,9 +21,18 @@ the result straight to Confluence.
 | (incident typed by hand, not in ServiceNow) | Left alone |
 | (row already resolved in the app) | Never reopened |
 
-ServiceNow is asked for **all active incidents** for the group plus **incidents resolved during the shift window**.
+ServiceNow is asked, for the group in `SERVICENOW_ASSIGNMENT_GROUP`, for:
+- **Open:** `assignment_group.name=<group>^active=true^stateNOT IN6,7,8`, of any age (no shift time filter). Resolved tickets stay `active=true` until they close, so states 6/7/8 are left out.
+- **Unassigned:** the same, plus `^assigned_toISEMPTY`
+- **Closed:** `stateIN6,7` resolved during the shift window
+
+Each shift on the Confluence page has three sections, **Open**, **Unassigned** and **Closed** (`None` when empty).
+A ticket with nobody assigned is listed only under Unassigned. Each sync logs the count per section.
+If the sync logs that ServiceNow returned no open tickets but the group has some, check the integration user's roles and ACLs.
 
 ## Settings (Codespaces secrets, never commit them)
+Locally, copy `.env.example` to `.env` and fill it in.
+
 GitHub > Settings > Codespaces > Secrets > give this repo access. Restart the Codespace after adding.
 
 | Name | Value |
@@ -36,12 +45,12 @@ GitHub > Settings > Codespaces > Secrets > give this repo access. Restart the Co
 | `CONF_PARENT_ID` | Page ID of the parent page the day pages go under |
 | `SN_URL` | `https://devXXXXX.service-now.com` |
 | `SN_USER` / `SN_PASS` | ServiceNow integration user (see below) |
-| `SN_GROUP` | Optional. Assignment group name, e.g. `App Support` |
+| `SERVICENOW_ASSIGNMENT_GROUP` | Required. Assignment group name, e.g. `App Support` (old name `SN_GROUP` still works) |
 | `SN_TZ` | Time zone on the `SN_USER` profile in ServiceNow (default `UTC`). Must match, date filters use it |
 | `SN_RCA_FIELD` | Field used as root cause (default `close_code`; many instances use `u_root_cause`) |
 | `SN_FIX_FIELD` | Field used as fix (default `close_notes`) |
 | `SHIFT_TZ` | Time zone the shifts are in (default `Asia/Kolkata`) |
-| `SHIFT_HOURS` | Default `Morning=06-14,Afternoon=14-22,Night=22-06`. Night ends the next morning |
+| `SHIFT_HOURS` | Default `Morning=06:30-14:30,Afternoon=14:30-22:30,Night=22:30-06:30`. Night ends the next morning |
 | `SYNC_API_KEY` | Long random string. Callers of `/sync` send it as `X-API-Key`. Make one with `python -c "import secrets;print(secrets.token_urlsafe(32))"` |
 | `SN_MOCK` | `1` = use built-in sample tickets, no ServiceNow call |
 
@@ -67,15 +76,26 @@ curl -X POST -H "X-API-Key: $SYNC_API_KEY" "http://localhost:8000/sync/2026-12-1
 ```
 The response lists what was `added`, `updated`, `resolved` and `flagged`, plus the `page_url`.
 
-### Daily sync at 07:00, 15:00 and 23:00
-`scheduler.py` syncs the shift that just ended: 07:00 the previous day's Night, 15:00 Morning, 23:00 Afternoon
-(times in `SHIFT_TZ`; change them with `SYNC_TIMES`, e.g. `07:00,15:00,23:00`). It reads `.env` itself.
-```
-python scheduler.py             # keeps running, syncs at each time (Ctrl+C to stop)
-python scheduler.py --once      # sync the last finished shift now and exit (for Task Scheduler / cron)
-python scheduler.py --dry-run   # preview only, nothing saved
-```
-It only syncs while the machine is on and the command is running. A failed run is logged and the next run goes ahead.
+### Shift handover
+1. At each shift end (06:30, 14:30, 22:30 by default) the running app pulls ServiceNow into a **draft** for the
+   incoming shift. To test or catch up, pick the incoming shift and click **Pull from ServiceNow**.
+2. Open tickets start as **Unassigned**, with the previous owner shown.
+3. Type the next shift's people, then assign one by one, in bulk, or with **Auto-assign**.
+4. Fix anything the checklist marks, then click **Handover complete**. Only then is Confluence written:
+   open tickets under the incoming shift, resolved ones under the shift that ended.
+
+**Roster:** `roster.json` lists who usually works each shift, as ServiceNow display names. A new draft starts with
+those people and assigns the tickets. If someone is away, remove them in the draft and their tickets are shared out;
+the file is not changed.
+
+**ServiceNow write-back:** with `SN_WRITEBACK=1`, `assigned_to` and a work note are set as soon as an owner is chosen:
+on auto-assign (including the automatic draft), on a manual change, and again checked at **Handover complete**.
+Discarding a draft does not undo this.
+Only active incidents of the group are changed, only to members of the group. The API user needs write access.
+Anyone who can reach the app can do this, so keep it private.
+
+Drafts are stored in `data/drafts/` on the machine running the app.
+`AUTO_DRAFT=0` turns the timer off. `python scheduler.py` (or `--once`) makes drafts without the web app.
 
 ## Test without ServiceNow or Confluence
 ```
