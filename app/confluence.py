@@ -325,6 +325,17 @@ def get_handover(page_id):
     r.raise_for_status()
     return r.json()
 
+def recent_days(limit=100):
+    """(page, data) of the newest handover day pages that have data."""
+    r = S.get(f"{BASE}/rest/api/content/search", params={
+        "cql": f'ancestor = {PARENT} and type = page and label = "handover-day" order by created desc',
+        "limit": limit})
+    r.raise_for_status()
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        loaded = list(ex.map(lambda p: (p, _get_data(p["id"])[0]), r.json()["results"]))
+    return [(p, data) for p, data in loaded if data]
+
+
 def search_incidents(term, max_pages=60):
     """Search day pages, then return the matching incident rows, newest first."""
     term = term.strip()

@@ -360,4 +360,90 @@ c.post(f"/draft/{D}/Night/assign", json={"rows": j["rows"], "team": []})
 ok("unassigned tickets are never written", not fsn.PATCHES)
 os.environ["SN_WRITEBACK"] = "0"
 
+# ---- history insights
+from datetime import datetime, timedelta  # noqa: E402
+from app import insights  # noqa: E402
+
+
+def past(num, desc, ci, who, ago, mins, fix, state="Closed"):
+    start = datetime.now() - timedelta(days=ago)
+    return {**inc(num, "2 - High", desc, ci, who, state=state, rca="None", fix=fix, active=False),
+            "opened_at": f"{start:%Y-%m-%d %H:%M:%S}",
+            "resolved_at": f"{start + timedelta(minutes=mins):%Y-%m-%d %H:%M:%S}" if state == "Closed" else ""}
+
+
+fsn.INCIDENTS[:] = [
+    past("INC0050001", "Payroll services crashed", "Payroll", "Asha", 3, 30, "Restarted the payroll service"),
+    past("INC0050002", "Payroll login timeouts", "Payroll", "Asha", 10, 50, "Rebooted the server"),
+    past("INC0050003", "Payroll page blank", "Payroll", "Ben", 40, 90, "Restarted and increased the heap size"),
+    past("INC0050004", "Payroll report wrong", "Payroll", "Ben", 41, 20, ""),
+    past("INC0050005", "Payroll services slow", "Payroll", "Ben", 1, 0, "", state="In Progress"),
+    past("INC0050006", "Tomcat port already used", "", "Asha", 5, 15, "Killed the old process"),
+    past("INC0050007", "Payroll very old", "Payroll", "Ben", 80, 15, "Rolled back the release"),
+]
+insights.clear_cache()
+j = c.get("/insights", params={"incident": "INC0050005", "ci": "payroll", "text": "Payroll slow"}).json()
+ok("history: same CI, window applied, own ticket left out", j["scope"] == "ci" and j["total"] == 4 and j["solved"] == 4)
+ok("history: most common fix first", j["fixes"][0]["action"].startswith("Restarted") and j["fixes"][0]["count"] == 3)
+ok("history: typical time is the median", j["minutes"] == 40 and j["fixes"][0]["minutes"] == 50)
+ok("history: missing fix counted, repeat flagged, helper named", j["no_fix"] == 1 and j["repeat"]["count"] == 3
+   and j["people"][0] == {"name": "Asha", "count": 2})
+ok("history: recent and earlier halves", (j["recent"], j["earlier"]) == (2, 2))
+ok("history: ServiceNow 'None' is not a root cause", j["incidents"][0]["root_cause"] == "")
+j = c.get("/insights", params={"ci": "(no CI in ServiceNow)", "text": "Unable to restart tomcat"}).json()
+ok("history: ticket without CI matches on the description", j["scope"] == "similar"
+   and "INC0050006" in [i["incident"] for i in j["incidents"]])
+ok("history: no match is an empty answer", c.get("/insights", params={"text": "zebra"}).json()["total"] == 0)
+ok("history: 90 days reaches further back", c.get("/insights", params={"ci": "Payroll", "days": 90}).json()["total"] == 6)
+ok("history: bad period -> 422", c.get("/insights?days=9999").status_code == 422)
+ok("history: no sample data unless asked", j["sample"] == 0)
+insights.clear_cache()
+os.environ["SN_PASS"] = "wrong"
+r = c.get("/insights", params={"text": "x"})
+ok("history: ServiceNow down -> warning, pages still used", r.status_code == 200 and "ServiceNow" in r.json()["warnings"][0])
+os.environ["SN_PASS"] = "test-pass"
+os.environ["HISTORY_SAMPLE"] = "1"
+insights.clear_cache()
+ok("history: sample data is counted as sample", c.get("/insights", params={"ci": "Barclay"}).json()["sample"] == 5)
+os.environ.pop("HISTORY_SAMPLE")
+insights.clear_cache()
+
+# ---- live: ServiceNow decides when a ticket is resolved
+D = "2027-05-05"
+NOTES = ("2027-05-04 10:00:00 - System (Work notes)\nShift handover: assigned for the Night shift.\n\n"
+         "2027-05-04 09:00:00 - Asha R (Work notes)\nVendor called,\nwaiting for logs\n\n"
+         "2027-05-03 09:00:00 - Ben (Work notes)\nOlder note\n\n")
+fsn.INCIDENTS[:] = [
+    {**inc("INC0060001", "1 - Critical", "Server down", "App", "Asha"), "work_notes": NOTES, "opened_at": "2027-05-03 08:00:00"},
+    inc("INC0060002", "2 - High", "VPN drops", "VPN", "Ben"),
+    inc("INC0060003", "3 - Moderate", "New one", "App", ""),
+]
+j = c.get("/live", params={"incidents": "INC0060001,inc0060002,bad^number,CHG0099999"}).json()
+t = j["tickets"]["INC0060001"]
+ok("live: known tickets only, hand-typed ignored", set(j["tickets"]) == {"INC0060001", "INC0060002"})
+ok("live: ^ never reaches a query", not any("bad" in q for q, _ in fsn.CALLS))
+ok("live: newest human note, own notes skipped", t["note"] == {"at": "2027-05-04T09:00:00+00:00", "by": "Asha R",
+   "text": "Vendor called,\nwaiting for logs"} and t["opened_at"] == "2027-05-03T08:00:00+00:00")
+ok("live: new open ticket reported", [n["incident"] for n in j["new"]] == ["INC0060003"])
+ok("live: open ticket is not resolved", not t["resolved"])
+c.post(f"/draft/{D}/Morning/pull", json={"team": ["Kiran"]})
+
+real_query = sn._query      # the fake ignores dates, so hide tickets resolved outside the shift window here
+sn._query = lambda url, auth, q, *a, **k: [] if "resolved_atBETWEEN" in q else real_query(url, auth, q, *a, **k)
+fsn.INCIDENTS[0].update(state="Resolved", active=False, close_code="Disk full", close_notes="Cleared logs")
+fsn.INCIDENTS[1].update(state="Resolved", active=False, close_code="None", close_notes="Reset tunnel")
+j = c.get("/live", params={"incidents": "INC0060001,INC0060002"}).json()["tickets"]
+ok("live: resolved with cause and fix", j["INC0060001"]["resolved"] and j["INC0060001"]["fix"] == "Cleared logs")
+ok("live: close code None is empty", j["INC0060002"]["resolved"] and j["INC0060002"]["root_cause"] == "")
+j = c.post(f"/draft/{D}/Morning/pull", json={}).json()
+by = {x["incident"]: x for x in j["rows"]}
+ok("resolved outside the shift window is still noticed", by["INC0060001"]["state"] == "resolved"
+   and by["INC0060001"]["root_cause"] == "Disk full" and by["INC0060001"]["assignee"] == "Asha")
+ok("resolved without a cause: closed in the draft, asked for before completing", by["INC0060002"]["state"] == "resolved"
+   and sync.FLAG not in by["INC0060002"]["status"]
+   and c.post(f"/draft/{D}/Morning/complete", json={"rows": j["rows"]}).status_code == 422)
+r = c.post(f"/sync/{D}/Night/preview", json={"rows": [{**by["INC0060001"], "state": "open", "root_cause": "", "fix": ""}]})
+ok("sync notices late resolutions too", r.json()["resolved"] == ["INC0060001"])
+sn._query = real_query
+
 print("ALL GOOD")

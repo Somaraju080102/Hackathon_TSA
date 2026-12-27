@@ -69,6 +69,23 @@
     #checks .block { color: #de350b; } #checks .warn { color: #974f0c; } #checks .good { color: #006644; font-weight: 600; }
     td.pick { width: 1%; text-align: center; } td.pick input { width: auto; }
     tr.nobody select.owner { border-color: #de350b; background: #ffebe6; }
+    .live { font-size: 12px; color: var(--muted); margin-top: 4px; white-space: pre-line; overflow-wrap: anywhere; }
+    .live .stuck { color: #974f0c; font-weight: 600; }
+    #arrived:not(:empty) { background: #deebff; border: 1px solid #b3d4ff; border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; }
+    td.actions a { display: block; text-align: center; padding: 4px; color: var(--blue); font-size: 12px; }
+    .hist > td { background: #f7f8fa; padding: 14px 16px; }
+    .hist .bar { margin-bottom: 10px; }
+    .hist select { width: auto; }
+    .hist button.on { background: #deebff; border-color: var(--blue); color: #0747a6; font-weight: 600; }
+    .hist h3 { font-size: 14px; margin: 14px 0 6px; }
+    .hist .sum { font-size: 15px; margin: 0 0 4px; }
+    .hist .fix { display: flex; gap: 16px; align-items: flex-start; background: #fff; border: 1px solid var(--line);
+                 border-radius: 6px; padding: 10px 14px; margin-bottom: 8px; }
+    .hist .fix > div:first-child { flex: 1; min-width: 0; }
+    .hist .repeat { background: #fffae6; border: 1px solid #ffe380; border-radius: 4px; padding: 8px 12px; margin: 10px 0; }
+    .hist summary { cursor: pointer; margin: 10px 0 8px; font-weight: 600; }
+    .hist a { color: var(--blue); }
+    .tag.sample { background: #eae6ff; color: #403294; }
     .prev { font-size: 12px; color: var(--muted); margin-top: 4px; }
   </style>
 </head>
@@ -85,6 +102,7 @@
           </select>
         </label>
         <span id="count" class="muted"></span>
+        <span id="liveAt" class="muted"></span>
         <span class="spacer"></span>
         <span id="dirty">Unsaved changes</span>
         <button onclick="pull()" title="Creates or refreshes the handover draft">Pull from ServiceNow</button>
@@ -97,7 +115,8 @@
       </div>
 
       <div id="note"></div>
-      <div id="msg"></div>
+      <div id="msg" role="status"></div>
+      <div id="arrived" role="status"></div>
       <datalist id="services"></datalist>
 
       <div id="teamPanel" class="draft-only">
@@ -192,6 +211,13 @@ function guessShift() {
   return "Night";
 }
 
+// The shift running now. After midnight the night shift still belongs to yesterday.
+function currentShift() {
+  const d = new Date(), shift = guessShift();
+  if (shift === "Night" && d.getHours() < 12) d.setDate(d.getDate() - 1);
+  return {day: d.toLocaleDateString("en-CA"), shift};     // local date as YYYY-MM-DD
+}
+
 const apiPath = () => `${$("day").value}/${$("shift").value}`;
 
 function fmtDate(iso) {
@@ -227,6 +253,7 @@ async function load() {
     data = await r.json();
   }
   rows = fill(data.rows);
+  hist = null;
   current = {day: $("day").value, shift: $("shift").value};
   clearDirty();
   setDraft(d.draft);
@@ -234,6 +261,117 @@ async function load() {
     $("note").textContent = 'Not handed over yet. These are the open incidents from the previous shift. ' +
       'Click "Pull from ServiceNow" to start the handover.';
   render();
+  live = {}; newOnes = []; showArrived();
+  $("liveAt").textContent = "";
+  checkLive();
+}
+
+// ---------- live from ServiceNow ----------
+// ServiceNow decides when a ticket is resolved. This only reads; notes and next actions typed here are kept.
+const LIVE_EVERY = 20000;
+const CLOSED = ["resolved", "closed"];
+let live = {};             // incident -> what ServiceNow says now (never saved)
+let newOnes = [];          // open tickets of the group that are not in this list
+let waiting = null;        // an answer held back while someone is typing in the table
+let checking = false;
+const closedInSnow = r => CLOSED.includes((r.sn_state || "").toLowerCase());
+
+// Old pages are a record of that day and must not change.
+function isLive() {
+  const now = currentShift();
+  return !!draft || (current.day === now.day && current.shift === now.shift);
+}
+
+async function checkLive() {
+  if (checking || document.hidden || !current.day || !isLive()) return;
+  checking = true;
+  const asked = rows, nums = rows.map(r => r.incident.trim().toUpperCase()).filter(Boolean);
+  try {
+    const r = await fetch("/live?" + new URLSearchParams({incidents: nums.join(",")}));
+    if (!r.ok) throw new Error();
+    const data = await r.json();
+    if (asked === rows) {              // else another shift was opened, or the list was pulled again
+      waiting = data;
+      if (!typing()) applyLive();
+      $("liveAt").textContent = "ServiceNow checked " + new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    }
+  } catch (e) {
+    $("liveAt").textContent = "ServiceNow not reachable, retrying";
+  }
+  checking = false;
+}
+
+function typing() {
+  const a = document.activeElement;
+  return !!a && $("tbody").contains(a) && ["TEXTAREA", "INPUT", "SELECT"].includes(a.tagName) && a.type !== "checkbox";
+}
+
+function applyLive() {
+  if (!waiting) return;
+  const before = live, news = [];
+  live = waiting.tickets;
+  newOnes = waiting.new.filter(n => !rows.some(r => r.incident.trim().toUpperCase() === n.incident));
+  waiting = null;
+  let changed = false;
+  rows.forEach(r => {
+    const num = r.incident.trim().toUpperCase(), t = live[num];
+    if (!t) return;
+    const wasClosed = closedInSnow(r);
+    if (r.sn_state !== t.sn_state) { r.sn_state = t.sn_state; changed = true; }
+    if (before[num] && before[num].priority !== t.priority && r.priority !== t.priority) {
+      news.push(`${num} changed from ${r.priority} to ${t.priority}.`);
+      r.priority = t.priority; changed = true;
+    }
+    if (t.resolved && isOpen(r)) {
+      r.state = "resolved";
+      r.root_cause = r.root_cause || t.root_cause;
+      r.fix = r.fix || t.fix;
+      r.assignee = t.assignee || r.assignee;
+      r.status = r.status.replace(/\s*\[Resolved in ServiceNow:[^\]]*\]/, "");
+      picked.delete(r);
+      changed = true;
+      news.push(`${num} was resolved in ServiceNow${t.resolved_by ? " by " + t.resolved_by : ""}.` +
+                (r.root_cause && r.fix ? "" : " Root cause or fix is missing, please add it."));
+    } else if (!t.resolved && !isOpen(r) && wasClosed) {
+      r.state = "open";
+      if (draft && !team.includes(r.assignee)) { r.previous_assignee = r.assignee; r.assignee = NOBODY; }
+      changed = true;
+      news.push(`${num} was reopened in ServiceNow.`);
+    }
+  });
+  if (news.length) setMsg(news.join(" "), "ok");
+  // a draft picks these up again when it is opened; a saved shift needs Save to reach Confluence
+  if (changed && !draft) markDirty();
+  showArrived();
+  render();
+}
+
+function showArrived() {
+  $("arrived").textContent = newOnes.length
+    ? `${newOnes.length} open in ServiceNow but not in this list: ` +
+      newOnes.slice(0, 5).map(n => `${n.priority} ${n.incident} ${n.status}`).join("; ") +
+      (newOnes.length > 5 ? "; ..." : "") + '. Click "Pull from ServiceNow" to add.'
+    : "";
+}
+
+const minsSince = iso => Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000));
+
+// Urgent and nobody wrote a work note for a day (or ever, if it is older than that)
+function isStuck(r) {
+  const t = live[r.incident.trim().toUpperCase()];
+  if (!t || !isOpen(r) || r.priority > "P2") return false;
+  const last = (t.note && t.note.at) || t.opened_at;
+  return !!last && minsSince(last) >= 1440;
+}
+
+function liveInfo(r) {
+  const t = live[r.incident.trim().toUpperCase()];
+  if (!t || !isOpen(r)) return "";
+  const box = el("div", {className: "live"});
+  if (t.opened_at) box.append(`Open for ${fmtMins(minsSince(t.opened_at))}. `);
+  if (t.note) box.append(`Last note${t.note.at ? " " + fmtMins(minsSince(t.note.at)) + " ago" : ""} by ${t.note.by}: ${t.note.text}`);
+  else box.append(el("span", {className: isStuck(r) ? "stuck" : "", textContent: "No work notes yet."}));
+  return box;
 }
 
 // ---------- handover draft ----------
@@ -325,6 +463,11 @@ function readiness() {
     ["block", "Resolved without root cause and fix",
       list(r => !isOpen(r) && !((r.root_cause || "").trim() && (r.fix || "").trim()))],
     ["warn", "P1/P2 without a next action", list(r => isOpen(r) && r.priority <= "P2" && !r.next_action.trim())],
+    ["warn", "P1/P2 with no work note for over a day", list(isStuck)],
+    ["warn", "Canceled in ServiceNow, delete the row if it is not needed",
+      list(r => isOpen(r) && ["canceled", "cancelled"].includes((r.sn_state || "").toLowerCase()))],
+    ["warn", "Moved to another group in ServiceNow",
+      list(r => isOpen(r) && (live[r.incident.trim().toUpperCase()] || {}).moved_to)],
     ["warn", "No configuration item in ServiceNow", list(r => r.ci.startsWith("(no CI"))],
   ];
   return checks.filter(c => c[2].length);
@@ -433,9 +576,18 @@ function addRow() {
 
 function copySummary() {
   const open = rows.filter(r => r.state !== "resolved");
-  const lines = [`Handover ${$("day").value} ${$("shift").value}: ${open.length} open`];
-  open.forEach(r => lines.push(
-    `${r.priority} ${r.incident} [${r.ci}] ${r.status} | Next: ${r.next_action || "-"} | Owner: ${r.assignee}`));
+  const done = rows.filter(r => !isOpen(r));
+  const lines = [`Handover ${fmtDate($("day").value)} ${$("shift").value}: ${open.length} open, ${done.length} resolved`];
+  if (open.length) lines.push("", "OPEN");
+  [...open].sort((a, b) => a.priority.localeCompare(b.priority)).forEach(r => {
+    const t = live[r.incident.trim().toUpperCase()];
+    lines.push(`${r.priority} ${r.incident} ${r.status}`,
+      `   Owner: ${isNobody(r) ? "nobody yet" : r.assignee}` + (t && t.opened_at ? ` | Open for ${fmtMins(minsSince(t.opened_at))}` : ""),
+      `   Next: ${r.next_action.replace(/\n/g, " / ") || "not set"}`);
+    if (t && t.note) lines.push(`   Last note (${t.note.by}): ${t.note.text.replace(/\s+/g, " ")}`);
+  });
+  if (done.length) lines.push("", "RESOLVED");
+  done.forEach(r => lines.push(`${r.priority} ${r.incident} ${r.status}`, `   Fix: ${r.fix || "not written"}`));
   navigator.clipboard.writeText(lines.join("\n")).then(
     () => setMsg("Summary copied.", "ok"),
     () => setMsg("Could not copy, the browser blocked clipboard access.", "err"));
@@ -453,9 +605,11 @@ async function pull() {
   setDraft(data);
   render();
   let msg = `Pulled ${data.pulled} tickets: ${data.added.length} new, ${data.updated.length} updated, ${data.resolved.length} resolved.`;
-  if (data.flagged.length) msg += ` ${data.flagged.length} resolved in ServiceNow without root cause/fix (flagged).`;
+  if (data.flagged.length) msg += ` Add the missing root cause or fix for ${data.flagged.join(", ")}.`;
   setMsg(msg + " Draft saved.", "ok");
   reportSnow(data.servicenow);
+  newOnes = []; showArrived();
+  checkLive();
 }
 
 function render() {
@@ -500,14 +654,16 @@ function render() {
     const actions = el("td", {className: "actions"});
     actions.append(el("button", {
       textContent: "History",
-      onclick: () => {
-        if (!r.ci.trim()) return;
-        $("q").value = r.ci.trim();
-        search();
-        $("results").scrollIntoView({behavior: "smooth"});
-      }}));
-    actions.append(el("button", {
-      textContent: resolved ? "Reopen" : "Resolve",
+      className: hist && hist.row === r ? "on" : "",
+      title: "How were incidents like this solved before?",
+      onclick: () => hist && hist.row === r ? closeHistory() : openHistory(r)}));
+    // ServiceNow tickets are resolved in ServiceNow and close here by themselves.
+    // The button is only for rows ServiceNow does not decide (typed by hand, or resolved there without notes).
+    const inSnow = live[r.incident.trim().toUpperCase()];
+    if (inSnow) actions.append(el("a", {href: inSnow.url, target: "_blank", rel: "noopener", textContent: "ServiceNow",
+      title: "Open the ticket. Resolve it there and it closes here by itself."}));
+    if (resolved ? !closedInSnow(r) : (!r.sn_state || closedInSnow(r))) actions.append(el("button", {
+      textContent: resolved ? "Reopen" : "Mark resolved",
       onclick: () => { r.state = resolved ? "open" : "resolved"; markDirty(); render(); }}));
     actions.append(el("button", {textContent: "Delete",
       onclick: () => { rows.splice(i, 1); markDirty(); render(); }}));
@@ -516,7 +672,7 @@ function render() {
                                  textContent: resolved ? "Resolved" : (r.sn_state || "Open"),
                                  title: "State in ServiceNow"});
     tr.append(pick, el("td", {}, pri), el("td", {}, inc, el("div", {className: "sn-state"}, stateTag)), el("td", {}, ci),
-              el("td", {}, st), el("td", {}, na), owner, actions);
+              el("td", {}, st, liveInfo(r)), el("td", {}, na), owner, actions);
     tb.append(tr);
 
     if (resolved) {
@@ -530,8 +686,125 @@ function render() {
       tr2.append(el("td", {className: "draft-only"}), el("td"), el("td", {colSpan: 6}, box));
       tb.append(tr2);
     }
+    if (hist && hist.row === r) tb.append(historyRow());
   });
   renderDraft();
+}
+
+// ---------- history: how were incidents like this one solved before? ----------
+let hist = null;           // {row, days, scope, data, error} while a ticket's history is open
+
+function closeHistory() { hist = null; render(); }
+
+async function openHistory(row, days = 60, scope = "auto") {
+  const mine = hist = {row, days, scope, data: null, error: ""};
+  render();
+  try {
+    const r = await fetch("/insights?" + new URLSearchParams(
+      {incident: row.incident, ci: row.ci, text: row.status, days, scope}));
+    const data = await r.json();
+    if (r.ok) mine.data = data; else mine.error = typeof data.detail === "string" ? data.detail : `Error ${r.status}`;
+  } catch (e) {
+    mine.error = "Is the server running?";
+  }
+  if (hist === mine) render();      // ignore a late answer for a ticket that was closed
+}
+
+function fmtMins(m) {
+  if (m < 60) return `${m} min`;
+  if (m < 1440) return `${Math.floor(m / 60)} h` + (m % 60 ? ` ${m % 60} min` : "");
+  const h = Math.round(m / 60);
+  return `${Math.floor(h / 24)} d` + (h % 24 ? ` ${h % 24} h` : "");
+}
+
+function applyFix(row, it) {
+  const text = `Try: ${it.fix} (worked on ${it.incident})`;
+  if (row.next_action.includes(text)) { setMsg("That fix is already in Next Action.", "ok"); return; }
+  row.next_action = [row.next_action.trim(), text].filter(Boolean).join("\n");
+  markDirty();
+  render();
+  setMsg(`Fix from ${it.incident} added to Next Action of ${row.incident || "this ticket"}. Check it, then save.`, "ok");
+}
+
+function incidentRef(it) {
+  const s = el("span", {}, it.url ? el("a", {href: it.url, target: "_blank", rel: "noopener", textContent: it.incident}) : it.incident);
+  if (it.sample) s.append(" ", el("span", {className: "tag sample", textContent: "Sample"}));
+  return s;
+}
+
+function historyRow() {
+  const {row, days, scope, data: d, error} = hist;
+  const box = el("td", {colSpan: 8});
+  // the controls in here are not edits to the ticket
+  ["input", "change"].forEach(t => box.addEventListener(t, e => e.stopPropagation()));
+  const tr = el("tr", {className: "hist"}, box);
+
+  const bar = el("div", {className: "bar"}, el("strong", {textContent: `How was this solved before? ${row.incident}`}));
+  if (d) {
+    const tab = (key, label) => el("button", {textContent: `${label} (${d.counts[key]})`,
+      className: d.scope === key ? "on" : "", onclick: () => openHistory(row, days, key)});
+    if (d.ci) bar.append(tab("ci", `Same CI: ${d.ci}`));
+    bar.append(tab("similar", "Similar problems"));
+  }
+  const period = el("select", {onchange: e => openHistory(row, +e.target.value, scope)});
+  [[30, "Last 30 days"], [60, "Last 2 months"], [90, "Last 3 months"]].forEach(([n, label]) =>
+    period.append(el("option", {value: n, textContent: label, selected: n === days})));
+  period.setAttribute("aria-label", "Period");
+  bar.append(el("span", {className: "spacer"}), period, el("button", {textContent: "Close", onclick: closeHistory}));
+  box.append(bar);
+
+  if (error) { box.append(el("div", {textContent: "Could not load the history: " + error})); return tr; }
+  if (!d) { box.append(el("div", {className: "muted", textContent: "Checking ServiceNow and past handovers..."})); return tr; }
+  d.warnings.forEach(w => box.append(el("div", {className: "repeat", textContent: w})));
+  if (d.sample) box.append(el("div", {className: "muted",
+    textContent: `Demo mode: ${d.sample} of these ${d.total} incidents are sample data.`}));
+
+  if (!d.total) {
+    box.append(el("div", {textContent: d.scope === "ci"
+      ? `No other incidents on ${d.ci} in the last ${days} days. Try "Similar problems".`
+      : `No similar incidents in the last ${days} days. Once this one is resolved with a root cause and fix, it will help the next person.`}));
+    return tr;
+  }
+
+  const top = d.fixes[0];
+  box.append(el("p", {className: "sum"},
+    el("strong", {textContent: `${d.solved} of ${d.total} incidents solved`}),
+    d.minutes === null ? "" : `, typically in ${fmtMins(d.minutes)}`,
+    `. ${d.recent} came in the last ${Math.floor(days / 2)} days, ${d.earlier} before that.`));
+  if (d.people.length) box.append(el("div", {textContent: "Who to ask: " +
+    d.people.map(p => `${p.name} (solved ${p.count})`).join(", ")}));
+  if (d.no_fix) box.append(el("div", {className: "muted",
+    textContent: `${d.no_fix} solved without a written fix, so not counted below.`}));
+  if (d.repeat) box.append(el("div", {className: "repeat", textContent:
+    `"${d.repeat.action}" was needed ${d.repeat.count} times in ${days} days. ` +
+    "If the cause is the same each time, consider raising a problem record for a permanent fix."}));
+
+  if (top) box.append(el("h3", {textContent: "What worked, most common first"}));
+  d.fixes.forEach(f => {
+    const it = f.example;
+    const facts = [`used in ${f.count} of ${d.with_fix}`];
+    if (f.minutes !== null) facts.push(`typically ${fmtMins(f.minutes)}`);
+    facts.push(`last on ${fmtDate(f.last_day)}`);
+    box.append(el("div", {className: "fix"},
+      el("div", {},
+        el("div", {}, el("strong", {textContent: f.action}), el("span", {className: "muted", textContent: "  " + facts.join(" · ")})),
+        el("div", {className: "line"}, el("b", {textContent: "Closest example: "}), incidentRef(it), ` ${it.problem}`),
+        ...[line("Root cause", it.root_cause), line("Fix", it.fix)].filter(Boolean)),
+      row.state === "resolved" ? "" : el("button", {textContent: "Use this fix", title: "Adds it to Next Action", onclick: () => applyFix(row, it)})));
+  });
+
+  if (d.incidents.length) {
+    const list = el("details", {}, el("summary", {textContent: d.with_fix > d.incidents.length
+      ? `Closest ${d.incidents.length} of ${d.with_fix} solved incidents` : `All ${d.with_fix} solved incidents with a fix`}));
+    d.incidents.forEach(it => list.append(el("div", {className: "result", style: "background:#fff"},
+      el("div", {className: "rhead"}, el("span", {className: "badge " + it.priority.toLowerCase(), textContent: it.priority}),
+        incidentRef(it), el("span", {textContent: it.problem})),
+      el("div", {className: "muted", textContent: [fmtDate(it.day), it.ci || "no CI", it.assignee || "no owner",
+        it.minutes === null ? "" : "solved in " + fmtMins(it.minutes)].filter(Boolean).join(" · ")}),
+      ...[line("Root cause", it.root_cause), line("Fix", it.fix)].filter(Boolean))));
+    box.append(list);
+  }
+  return tr;
 }
 
 async function save() {
@@ -606,14 +879,17 @@ async function search() {
 $("tbody").addEventListener("input", () => { markDirty(); renderChecks(); });
 $("person").addEventListener("keydown", e => { if (e.key === "Enter") addPeople(); });
 $("tbody").addEventListener("change", markDirty);
+$("tbody").addEventListener("focusout", () => setTimeout(() => { if (waiting && !typing()) applyLive(); }, 200));
+setInterval(checkLive, LIVE_EVERY);
+document.addEventListener("visibilitychange", checkLive);     // coming back from the ServiceNow tab
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); draft ? saveDraft() : save(); }
 });
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
-$("day").value = new Date().toLocaleDateString("en-CA");  // local date as YYYY-MM-DD
-$("shift").value = guessShift();
+$("day").value = currentShift().day;
+$("shift").value = currentShift().shift;
 // open the latest unfinished handover, if there is one
 fetch("/drafts").then(r => r.json()).then(list => {
   if (list.length) { $("day").value = list[0].day; $("shift").value = list[0].shift; }

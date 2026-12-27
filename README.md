@@ -11,15 +11,36 @@ the result straight to Confluence.
   applied to what is on screen. Nothing is saved until you click Save.
 - Open items carry over to the next shift, every incident number becomes a page label, and search works across days.
 
+- **History:** the History button on a ticket shows how incidents like it were solved before (last 1, 2 or 3 months).
+
+### History
+- **Which incidents:** same configuration item, or a similar description when the ticket has no CI. Read from ServiceNow and the handover pages.
+- **What it shows:** how many were solved and how fast (median), the fixes used most, who solved them, and a hint to raise a
+  problem record when the same fix was needed 3 or more times. **Use this fix** copies a past fix into Next Action.
+- **How:** word matching and counting in `app/insights.py`, no AI. Fixes are grouped by wording (`ACTIONS`), so extend that list for your team's terms.
+- Times come from ServiceNow. Incidents without a written fix are counted but cannot be suggested. Results are cached for 5 minutes.
+- `HISTORY_SAMPLE=1` adds made-up incidents, labelled **Sample**, for a demo. They are never saved anywhere.
+
+### Live from ServiceNow
+Tickets are resolved in ServiceNow, not here. While the handover draft or the current shift is open, the app checks ServiceNow
+every 20 seconds and when you come back to the tab (read only):
+- **Resolved there:** the row closes here, with root cause and fix filled in. If one is missing, the checklist asks for it.
+- **Reopened there:** the row opens again. Pages of past shifts are never changed.
+- Each open ticket shows how long it has been open and its latest work note (this app's own notes are skipped).
+- The checklist warns about P1/P2 tickets without a work note for a day, and tickets canceled or moved to another group.
+- New open tickets of the group are announced; **Pull from ServiceNow** adds them.
+- **Mark resolved** is only offered for rows that ServiceNow does not decide, such as rows typed by hand.
+
 ### Merge rules
 | ServiceNow says | What happens to the row |
 |---|---|
 | New incident | Row added |
 | Incident already in the shift | Priority, CI, status, assignee refreshed. Next action and notes typed by people are kept |
 | Resolved, with root cause and fix | Row marked resolved |
-| Resolved, root cause or fix empty | Row stays open, status gets `[Resolved in ServiceNow: add root cause and fix, then mark resolved]` |
+| Resolved, root cause or fix empty | In a draft: row marked resolved, checklist asks for the missing text. In `/sync`: row stays open, status gets `[Resolved in ServiceNow: add root cause and fix, then mark resolved]` |
 | (incident typed by hand, not in ServiceNow) | Left alone |
-| (row already resolved in the app) | Never reopened |
+| Resolved outside the shift window | Noticed for every open row, same rules as above |
+| (row already resolved in the app) | Never reopened by a pull or sync |
 
 ServiceNow is asked, for the group in `SERVICENOW_ASSIGNMENT_GROUP`, for:
 - **Open:** `assignment_group.name=<group>^active=true^stateNOT IN6,7,8`, of any age (no shift time filter). Resolved tickets stay `active=true` until they close, so states 6/7/8 are left out.
@@ -113,6 +134,8 @@ resolve and flag rules, carry-over, version conflicts, paging, and error message
 | PUT | `/shift/{day}/{shift}` | Save rows from the app |
 | GET | `/pull` | Raw active incidents (kept for compatibility) |
 | GET | `/search?q=` | Search incident rows across days |
+| GET | `/live?incidents=` | Current ServiceNow state of these incidents, and new ones |
+| GET | `/insights?ci=&text=&days=60` | How similar incidents were solved |
 | GET | `/health` | Liveness check |
 
 ## Known limits

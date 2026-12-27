@@ -131,6 +131,16 @@ def merge(current, pulled):
     return rows, stats
 
 
+def pull_for(rows, start, end):
+    """The shift's incidents, plus any open row's ticket that was resolved outside the shift window.
+    Without the second part such a ticket would stay open in the handover for ever."""
+    pulled = sn.pull_incidents(start, end)
+    have = {p["incident"] for p in pulled}
+    missing = [str(r.get("incident", "")).strip().upper() for r in rows if r.get("state") != "resolved"]
+    late = [sn.to_row(t) for t in sn.fetch_by_number([n for n in missing if n not in have])]
+    return pulled + [p for p in late if p["snow_resolved"]]
+
+
 def section_counts(rows):
     """How many rows land in each Confluence section (Open / Unassigned / Closed)."""
     counts = {s: 0 for s in cf.SECTIONS}
@@ -153,14 +163,14 @@ def run_sync(day, shift, dry_run=False, base_rows=None):
     "Pull from ServiceNow" button never throws away unsaved edits.
     """
     start, end = shift_window(day, shift)
-    pulled = sn.pull_incidents(start, end)
+    if base_rows is None:
+        base_rows = cf.get_shift(day, shift)["rows"]
+    pulled = pull_for(base_rows, start, end)
     result = {"shift": shift, "day": day.isoformat(),
               "window": {"start": start.isoformat(), "end": end.isoformat()},
               "pulled": len(pulled), "dry_run": dry_run}
 
     if dry_run:
-        if base_rows is None:
-            base_rows = cf.get_shift(day, shift)["rows"]
         rows, stats = merge(base_rows, pulled)
         return {**result, **stats, "rows": cf._sorted(rows), "page_url": None,
                 "sections": _log_sections(day, shift, rows)}

@@ -34,6 +34,9 @@ def incident(request: Request, sysparm_query: str = "", sysparm_limit: int = 10,
         rows = [i for i in rows if i["state"] not in DONE]
     if "stateIN6,7" in q:      # resolved-in-window query; the fake ignores the dates
         rows = [i for i in rows if i["state"] in ("Resolved", "Closed")]
+    m = re.match(r"numberIN([^^]*)", q)
+    if m:
+        rows = [i for i in rows if i["number"] in m.group(1).split(",")]
     n = re.match(r"number=([^^]*)", q)
     if n:
         rows = [{**i, "sys_id": "id-" + i["number"]} for i in rows if i["number"] == n.group(1)]

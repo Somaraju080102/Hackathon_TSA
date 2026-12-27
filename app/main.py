@@ -8,14 +8,20 @@ from pathlib import Path
 from typing import Literal
 
 import requests
-from fastapi import Body, Depends, FastAPI, Header, HTTPException
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, field_validator, model_validator
+from dotenv import load_dotenv
+
+# Load the project's .env before the app imports: app.confluence reads its settings on import.
+# Variables already set (e.g. Codespaces secrets) win over .env.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 from app import draft as drafts
+from app import insights
 from app.confluence import (SHIFTS, Conflict, get_shift, save_shift,
                             search_handovers, search_incidents, get_handover)
-from app.servicenow import ServiceNowError, pull_incidents, writeback_enabled
+from app.servicenow import ServiceNowError, live as live_tickets, pull_incidents, writeback_enabled
 from app.sync import run_sync
 
 @asynccontextmanager
@@ -156,12 +162,15 @@ def sync_preview(day: str, shift: str, rows: list[dict] | None = Body(None, embe
 @app.post("/sync/{day}/{shift}", dependencies=[Depends(require_api_key)])
 def sync(day: str, shift: str, dry_run: bool = False):
     """Pull the shift's incidents from ServiceNow and save them to the day's Confluence page."""
-    return _sn_errors(run_sync, _day(day), _shift(shift), dry_run=dry_run)
+    result = _sn_errors(run_sync, _day(day), _shift(shift), dry_run=dry_run)
+    insights.clear_cache()
+    return result
 
 
 @app.put("/shift/{day}/{shift}")
 def write_shift(day: str, shift: str, body: ShiftIn):
     _sn_errors(save_shift, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
+    insights.clear_cache()
     return {"ok": True}
 
 
@@ -202,7 +211,9 @@ def delete_draft(day: str, shift: str):
 @app.post("/draft/{day}/{shift}/complete")
 def complete_draft(day: str, shift: str, body: ShiftIn):
     """"Handover complete": validate and publish to Confluence."""
-    return _sn_errors(drafts.complete, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
+    result = _sn_errors(drafts.complete, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
+    insights.clear_cache()
+    return result
 
 
 @app.get("/handover")
@@ -220,6 +231,22 @@ def read(page_id: str):
 @app.get("/search")
 def search_incident_rows(q: str):
     return _sn_errors(search_incidents, q)
+
+
+@app.get("/live")
+def live(incidents: str = Query("", max_length=4000)):
+    """Current ServiceNow state of these incidents (comma separated), and open ones not in the list. Read only."""
+    result = _sn_errors(live_tickets, [n for n in incidents.split(",") if n.strip()])
+    insights.refresh_if_solved({n for n, t in result["tickets"].items() if t["resolved"]})
+    return result
+
+
+@app.get("/insights")
+def history_insights(incident: str = "", ci: str = "", text: str = "",
+                     days: int = Query(60, ge=7, le=insights.MAX_DAYS),
+                     scope: Literal["auto", "ci", "similar"] = "auto"):
+    """How incidents on this CI, or with a similar description, were solved before."""
+    return _sn_errors(insights.build, incident, ci, text, days, scope)
 
 
 @app.get("/health")

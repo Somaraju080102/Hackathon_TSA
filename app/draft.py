@@ -134,16 +134,29 @@ def pull(day, shift, rows=None, team=None):
         if current["carried"]:
             rows = [_hand_over(dict(r)) for r in rows]
 
+    # An open ticket can only stay with someone on the incoming shift. Owners from the outgoing
+    # shift (e.g. rows already saved on this shift's page before the handover) are handed over.
+    on_shift = {n.strip().lower() for n in team}
+    if on_shift:
+        rows = [r if (r.get("assignee") or "").strip().lower() in on_shift else _hand_over(dict(r))
+                for r in rows]
+
     # tickets resolved during the outgoing shift (and up to now, for an early or late handover)
     start, end = sync.shift_window(*previous_shift(day, shift))
     end = max(end, min(now(), sync.shift_window(day, shift)[1]))
-    pulled = sn.pull_incidents(start, end)
+    pulled = sync.pull_for(rows, start, end)
 
     merged, stats = sync.merge(rows, pulled)
     keep = {r.get("incident", "").strip().upper(): r.get("assignee") for r in rows}
+    solved_by = {p["incident"]: p["assignee"] for p in pulled if p["snow_resolved"]}
     for r in merged:
         num = r.get("incident", "").strip().upper()
-        if num in keep:                      # a person's choice beats ServiceNow's assignee
+        if num in stats["flagged"]:          # resolved in ServiceNow is resolved here; the checklist asks for the
+            r["state"] = "resolved"          # missing root cause or fix before the handover can be completed
+            r["status"] = r["status"].replace(sync.FLAG, "").strip()
+        if r.get("state") == "resolved" and solved_by.get(num):
+            r["assignee"] = solved_by[num]   # credit whoever solved it
+        elif num in keep:                      # a person's choice beats ServiceNow's assignee
             if r.get("assignee") != keep[num] and r.get("assignee") != UNASSIGNED:
                 r["previous_assignee"] = r.get("previous_assignee") or r.get("assignee", "")
             r["assignee"] = keep[num]
@@ -194,7 +207,7 @@ def write_back(day, shift, rows):
               and (r.get("assignee") or "").strip() not in ("", UNASSIGNED)}
     if not sn.writeback_enabled() or not owners:
         return None
-    note = f"Shift handover: assigned for the {shift} shift of {day.isoformat()}."
+    note = f"{sn.HANDOVER_NOTE} assigned for the {shift} shift of {day.isoformat()}."
     try:
         updated, skipped = sn.assign(owners, note)
     except sn.ServiceNowError as e:

@@ -19,9 +19,10 @@ Settings (Codespaces secrets / environment variables):
 """
 import logging
 import os
+import re
 import time
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
@@ -185,6 +186,79 @@ def fetch_incidents(start=None, end=None):
     return list(found.values())
 
 
+def fetch_history(since):
+    """The group's incidents opened or resolved on or after the date `since`, newest first (read only)."""
+    if os.environ.get("SN_MOCK") == "1":
+        return []
+    url, auth = _cfg()
+    start = f"javascript:gs.dateGenerate('{since:%Y-%m-%d}','00:00:00')"
+    query = (f"assignment_group.name={_group()}^opened_at>={start}^ORresolved_at>={start}"
+             "^ORDERBYDESCopened_at")
+    fields = ["number", "priority", "state", "short_description", "cmdb_ci", "assigned_to",
+              "opened_at", "resolved_at", _rca_field(), _fix_field()]
+    return _query(f"{url}/api/now/table/incident", auth, query, ",".join(fields))
+
+
+NUMBER = re.compile(r"[A-Z]{3,4}\d{5,10}")
+NOTE_HEAD = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) - (.+?) \([^)\n]*\)[ \t]*$", re.M)
+HANDOVER_NOTE = "Shift handover:"       # how the notes written by this app start
+
+
+def fetch_by_number(numbers):
+    """These incidents whatever their state, age or group (read only). Hand-typed numbers are simply not found."""
+    numbers = sorted({n.strip().upper() for n in numbers if NUMBER.fullmatch(n.strip().upper())})[:200]
+    if not numbers or os.environ.get("SN_MOCK") == "1":
+        return []
+    url, auth = _cfg()
+    fields = ["number", "priority", "state", "short_description", "cmdb_ci", "assigned_to", "assignment_group",
+              "opened_at", "resolved_at", "resolved_by", "work_notes", _rca_field(), _fix_field()]
+    found = _query(f"{url}/api/now/table/incident", auth, "numberIN" + ",".join(numbers), ",".join(dict.fromkeys(fields)))
+    return [t for t in found if _s(t.get("number")).upper() in numbers]
+
+
+def _iso(text):
+    """ServiceNow display time (in SN_TZ) -> ISO text with time zone, or None."""
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=_zone("SN_TZ", "UTC")).isoformat()
+    except ValueError:
+        return None
+
+
+def last_note(journal):
+    """Newest work note a person wrote: {"at", "by", "text"} or None. The app's own notes are skipped."""
+    heads = list(NOTE_HEAD.finditer(journal))
+    for i, h in enumerate(heads):           # newest first
+        text = journal[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(journal)].strip()
+        if text and not text.startswith(HANDOVER_NOTE):
+            return {"at": _iso(h.group(1)), "by": h.group(2).strip(), "text": text[:300]}
+    return None
+
+
+def live(numbers):
+    """What ServiceNow says right now: {"tickets": {number: ...}, "new": open tickets of the group not in numbers}."""
+    tickets = {}
+    for t in fetch_by_number(numbers):
+        r, group = to_row(t), _s(t.get("assignment_group"))
+        tickets[r["incident"]] = {
+            "sn_state": r["sn_state"], "priority": r["priority"], "assignee": r["assignee"],
+            "resolved": r["snow_resolved"], "root_cause": r["root_cause"], "fix": r["fix"],
+            "resolved_by": _s(t.get("resolved_by")) or r["assignee"],
+            "opened_at": _iso(_s(t.get("opened_at"))), "note": last_note(_s(t.get("work_notes"))),
+            "moved_to": group if group and group.lower() != _group().lower() else "",
+            "url": f"{_cfg()[0]}/nav_to.do?uri=" + quote(f"incident.do?sysparm_query=number={r['incident']}", safe=""),
+        }
+    new = []
+    if os.environ.get("SN_MOCK") != "1":
+        url, auth = _cfg()
+        known = {n.strip().upper() for n in numbers}
+        found = _still_open(_query(f"{url}/api/now/table/incident", auth,
+                                   f"assignment_group.name={_group()}^active=true{OPEN_FILTER}^ORDERBYpriority",
+                                   "number,priority,state,short_description"))
+        new = [{"incident": r["incident"], "priority": r["priority"], "status": r["status"]}
+               for r in map(to_row, found) if r["incident"] not in known]
+    return {"tickets": tickets, "new": new}
+
+
 def _priority(p):
     return {"1": "P1", "2": "P2", "3": "P3"}.get((p or "3")[:1], "P4")
 
@@ -198,6 +272,9 @@ def _s(v):
 def to_row(t):
     """One ServiceNow incident -> handover row (plus a 'snow_resolved' hint used by the merge)."""
     resolved = _s(t.get("state")).lower() in RESOLVED_STATES
+    rca, fix = _s(t.get(_rca_field())), _s(t.get(_fix_field()))
+    if rca.lower() == "none":      # how ServiceNow shows an empty choice field
+        rca = ""
     return {
         "priority": _priority(_s(t.get("priority"))),
         "incident": _s(t.get("number")).upper(),
@@ -207,8 +284,8 @@ def to_row(t):
         "assignee": _s(t.get("assigned_to")),
         "sn_state": _s(t.get("state")),      # New, In Progress, On Hold, Resolved...
         "state": "open",
-        "root_cause": _s(t.get(_rca_field())) if resolved else "",
-        "fix": _s(t.get(_fix_field())) if resolved else "",
+        "root_cause": rca if resolved else "",
+        "fix": fix if resolved else "",
         "snow_resolved": resolved,
     }
 
