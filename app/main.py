@@ -86,6 +86,16 @@ class DraftIn(BaseModel):
     team: list[str] | None = None
 
 
+class BriefTicket(BaseModel):
+    incident: str
+    ci: str = ""
+    status: str = ""
+
+
+class BriefIn(BaseModel):
+    tickets: list[BriefTicket]
+
+
 def _day(s):
     try:
         return date.fromisoformat(s)
@@ -247,6 +257,18 @@ def history_insights(incident: str = "", ci: str = "", text: str = "",
                      scope: Literal["auto", "ci", "similar"] = "auto"):
     """How incidents on this CI, or with a similar description, were solved before."""
     return _sn_errors(insights.build, incident, ci, text, days, scope)
+
+
+@app.post("/briefing")
+def briefing(body: BriefIn):
+    """The likely fix for each open ticket, from past incidents. Read only."""
+    return _sn_errors(insights.briefing, [t.model_dump() for t in body.tickets[:100]])
+
+
+@app.get("/trends")
+def trends(days: int = Query(90, ge=7, le=insights.MAX_DAYS)):
+    """Problems that keep coming back. Read only."""
+    return _sn_errors(insights.trends, days)
 
 
 @app.get("/health")

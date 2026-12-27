@@ -1,8 +1,34 @@
 # handover-app
 
-Shift handover for the support team. One Confluence page per day, with a table each for the
-Morning, Afternoon and Night shifts. Incidents are pulled from ServiceNow, and the app writes
-the result straight to Confluence.
+**We hand over the knowledge, not only the tickets.**
+
+Shift handover for a support team. It pulls open incidents from ServiceNow, helps assign them to the next shift,
+shows how similar ones were fixed before, and publishes one Confluence page per day with a table each for the
+Morning, Afternoon and Night shifts. ServiceNow stays the source of truth.
+
+## Why
+At shift change someone has to collect the open tickets, decide who takes each one and explain what to do.
+By hand, tickets get missed and past fixes stay in people's heads. This app puts all of it on one screen.
+
+## Quick start (Git Bash on Windows)
+```bash
+py -m venv .venv
+source .venv/Scripts/activate
+python -m pip install -r requirements.txt
+cp .env.example .env          # first time only, then fill it in
+python -m uvicorn app.main:app --port 8000 --reload
+```
+Open http://localhost:8000. If you change `.env`, restart the server from a new terminal.
+
+## Demo
+**Data first**, use one of these, not both:
+- **ServiceNow (developer instance):** as admin, open *Scripts - Background*, paste `demo_data_servicenow.js`
+  and run it. It creates 31 resolved incidents for the group `TSA`. Set `REMOVE = true` in it to delete them again.
+- **Built-in sample data:** start with `HISTORY_SAMPLE=1 python -m uvicorn app.main:app --port 8000`.
+  Suggestions that include it are labelled **Sample**.
+
+**Flow:** Pull from ServiceNow, Auto-assign, read **Start here**, open **History** on a ticket, **Handover complete**,
+open the Confluence page, then resolve a ticket in ServiceNow and watch it close in the app.
 
 ## What it does
 - **Automated sync:** `POST /sync/{day}/{shift}` pulls the shift's incidents from ServiceNow, merges
@@ -11,6 +37,9 @@ the result straight to Confluence.
   applied to what is on screen. Nothing is saved until you click Save.
 - Open items carry over to the next shift, every incident number becomes a page label, and search works across days.
 
+- **Start here:** counts, the three tickets to look at first and why, and a likely fix on every open ticket that was seen before (`POST /briefing`).
+- **Ask the history:** describe a new problem to see what fixed it before. **What keeps coming back?** lists repeating problems and the hours they cost (`GET /trends`).
+- **Demo data:** `demo_data_servicenow.js` creates resolved incidents with past dates in a developer instance. Do not combine it with `HISTORY_SAMPLE=1`.
 - **History:** the History button on a ticket shows how incidents like it were solved before (last 1, 2 or 3 months).
 
 ### History
@@ -24,7 +53,7 @@ the result straight to Confluence.
 ### Live from ServiceNow
 Tickets are resolved in ServiceNow, not here. While the handover draft or the current shift is open, the app checks ServiceNow
 every 20 seconds and when you come back to the tab (read only):
-- **Resolved there:** the row closes here, with root cause and fix filled in. If one is missing, the checklist asks for it.
+- **Resolved there:** the row closes here and the current shift is saved by itself (not while you have unsaved edits), with root cause and fix filled in. If one is missing, the checklist asks for it.
 - **Reopened there:** the row opens again. Pages of past shifts are never changed.
 - Each open ticket shows how long it has been open and its latest work note (this app's own notes are skipped).
 - The checklist warns about P1/P2 tickets without a work note for a day, and tickets canceled or moved to another group.
@@ -84,10 +113,7 @@ GitHub > Settings > Codespaces > Secrets > give this repo access. Restart the Co
 Later, for production, swap basic auth for OAuth client credentials. Only `_cfg()`/`_get()` in `app/servicenow.py` change.
 
 ## Run
-```
-pip install -r requirements.txt
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-```
+See **Quick start** above.
 
 Sync a shift on demand:
 ```
@@ -136,6 +162,8 @@ resolve and flag rules, carry-over, version conflicts, paging, and error message
 | GET | `/search?q=` | Search incident rows across days |
 | GET | `/live?incidents=` | Current ServiceNow state of these incidents, and new ones |
 | GET | `/insights?ci=&text=&days=60` | How similar incidents were solved |
+| POST | `/briefing` | Likely fix for each open ticket |
+| GET | `/trends` | Problems that keep coming back |
 | GET | `/health` | Liveness check |
 
 ## Known limits

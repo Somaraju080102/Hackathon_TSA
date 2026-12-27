@@ -42,6 +42,7 @@ ACTIONS = [(name, re.compile(rx, re.I)) for name, rx in (
     ("Tuned the database", r"\b(index|slow quer|statistics|killed .*(session|quer)|deadlock)"),
     ("Corrected the configuration", r"\b(config\w*|settings?|parameter|corrected|panel quer)"),
     ("Applied a patch or release", r"\b(patched|hotfix|upgraded|deployed)\b"),
+    ("Reinstalled or rebuilt", r"\b(re-?install|uninstall|re-?buil[dt]|re-?imag)"),
 )]
 OTHER = "Other fix"
 
@@ -239,3 +240,49 @@ def build(incident="", ci="", text="", days=60, scope="auto"):
         "incidents": with_fix[:20],
         "sample": sum(bool(i.get("sample")) for i in picked), "warnings": warnings,
     }
+
+
+def briefing(tickets, days=MAX_DAYS):
+    """For each open ticket: how often it was seen before and the fix most likely to work.
+    Returns {incident: ...}, only for tickets that have a history."""
+    out = {}
+    for t in tickets:
+        d = build(t["incident"], t.get("ci", ""), t.get("status", ""), days)
+        if not d["total"]:
+            continue
+        best = d["fixes"][0] if d["fixes"] else None
+        out[t["incident"]] = {
+            "total": d["total"], "with_fix": d["with_fix"], "sample": d["sample"], "days": days,
+            "action": best and best["action"], "count": best["count"] if best else 0,
+            "minutes": best and best["minutes"], "fix": best["example"]["fix"] if best else "",
+            "who": d["people"][0]["name"] if d["people"] else "",
+        }
+    return out
+
+
+def trends(days=MAX_DAYS, at_least=3, top=5):
+    """Problems that keep coming back: alike incidents grouped together, biggest group first."""
+    items, warnings = _load()
+    since = (date.today() - timedelta(days=days)).isoformat()
+    last_month = (date.today() - timedelta(days=30)).isoformat()
+    left = sorted((i for i in items if i["day"] >= since), key=lambda i: i["day"], reverse=True)
+    spots = []
+    while left:
+        first = left[0]
+        score = _similarity(f"{first['problem']} {first['ci']}", left)
+        group = [i for i in left if i is first or score[i["incident"]] >= SIMILAR]
+        left = [i for i in left if i not in group]
+        if len(group) < at_least:
+            continue
+        fixes = Counter(a for i in group if i["resolved"] and i["fix"] for a in actions(i["fix"]) if a != OTHER)
+        times = [i["minutes"] for i in group if i["minutes"] is not None]
+        spots.append({
+            "title": first["problem"], "ci": first["ci"], "count": len(group),
+            "last_30": sum(i["first_day"] >= last_month for i in group),
+            "action": fixes.most_common(1)[0][0] if fixes else "",
+            "minutes": int(median(times)) if times else None, "hours": round(sum(times) / 60, 1),
+            "open": sum(not i["resolved"] for i in group),
+            "sample": sum(bool(i.get("sample")) for i in group),
+        })
+    spots.sort(key=lambda s: (-s["count"], -s["hours"]))
+    return {"days": days, "spots": spots[:top], "warnings": warnings}
