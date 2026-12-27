@@ -10,26 +10,28 @@
     body { margin: 0; background: var(--bg); color: var(--text);
            font-family: -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14px; }
     header { background: var(--blue); color: #fff; padding: 14px 24px; font-size: 18px; font-weight: 600; }
-    main { max-width: 1200px; margin: 20px auto; padding: 0 16px; }
+    main { max-width: 1360px; margin: 20px auto; padding: 0 16px; }
     .panel { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 20px; }
     h2 { margin: 0 0 12px; font-size: 16px; }
     .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
     .bar label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
     .spacer { flex: 1; }
     .wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; min-width: 900px; }
+    table { width: 100%; border-collapse: collapse; min-width: 1010px; table-layout: fixed; }
     th { background: #fafbfc; color: var(--muted); font-size: 12px; text-transform: uppercase; text-align: left; }
     th, td { border: 1px solid var(--line); padding: 6px; vertical-align: top; }
     input, textarea, select { width: 100%; padding: 6px 8px; border: 1px solid #c1c7d0; border-radius: 4px;
                               font: inherit; background: #fff; }
     input:focus, textarea:focus, select:focus { outline: 2px solid #4c9aff; border-color: transparent; }
     textarea { resize: vertical; }
+    textarea[readonly] { background: #f4f5f7; color: var(--muted); }
     button { padding: 7px 14px; border: 1px solid #c1c7d0; border-radius: 4px; background: #fff;
              font: inherit; cursor: pointer; }
     button:hover { background: #f4f5f7; }
+    button:disabled { opacity: .5; cursor: wait; }
     button.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
     button.primary:hover { background: #0747a6; }
-    td.actions { width: 1%; white-space: nowrap; }
+    td.actions { white-space: nowrap; }
     td.actions button { display: block; width: 100%; margin-bottom: 4px; padding: 4px 10px; }
     tr.p1 td:first-child { border-left: 4px solid #de350b; }
     tr.p2 td:first-child { border-left: 4px solid #ff8b00; }
@@ -50,31 +52,70 @@
     .badge { color: #fff; border-radius: 3px; padding: 1px 7px; font-size: 12px; font-weight: 700; }
     .badge.p1 { background: #de350b; } .badge.p2 { background: #ff8b00; }
     .badge.p3 { background: #0065ff; } .badge.p4 { background: #8993a4; }
-    .tag { border-radius: 3px; padding: 1px 7px; font-size: 12px; font-weight: 600; }
+    .tag { display: inline-block; border-radius: 3px; padding: 1px 7px; font-size: 12px; font-weight: 600; margin-right: 4px; }
     .tag.ok { background: #abf5d1; color: #006644; }
     .tag.open { background: #deebff; color: #0747a6; }
+    .tag.new { background: #6554c0; color: #fff; }
+    .tag.changed { background: #fff0b3; color: #172b4d; }
     .sn-state { margin-top: 4px; }
+    .sn-info { margin-top: 4px; font-size: 12px; }
+    .sn-info a, .result a { color: var(--blue); text-decoration: none; }
     .line { margin: 3px 0; }
     .line b { color: var(--muted); font-weight: 600; }
-    .result a { color: var(--blue); text-decoration: none; }
     .draft-only { display: none; }
     body.drafting .draft-only { display: revert; }
     body.drafting .saved-only { display: none; }
     #teamPanel { background: #f4f8ff; border: 1px solid #b3d4ff; border-radius: 6px; padding: 12px; margin-bottom: 12px; }
     #teamPanel input, #teamPanel select { width: auto; min-width: 220px; }
+    #teamNote { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+    #teamNote:empty { display: none; }
+    #teamNote.warn { color: #974f0c; }
     .chip { display: inline-flex; gap: 6px; align-items: center; background: #fff; border: 1px solid #b3d4ff;
             border-radius: 14px; padding: 3px 10px; }
     .chip button { border: 0; padding: 0; background: none; color: var(--muted); }
     #checks:not(:empty) { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin-bottom: 12px; }
     #checks .block { color: #de350b; } #checks .warn { color: #974f0c; } #checks .good { color: #006644; font-weight: 600; }
-    td.pick { width: 1%; text-align: center; } td.pick input { width: auto; }
+    td.pick { text-align: center; } td.pick input { width: auto; }
     tr.nobody select.owner { border-color: #de350b; background: #ffebe6; }
     .prev { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    #board h2 { margin: 0; }
+    #board h3 { margin: 14px 0 6px; font-size: 14px; }
+    .tiles { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .tile { flex: 1; min-width: 130px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 14px; }
+    .tile b { display: block; font-size: 24px; }
+    .tile span { font-size: 12px; color: var(--muted); }
+    .tile.bad { border-color: #ffbdad; background: #ffebe6; } .tile.bad b { color: #bf2600; }
+    .tile.good { border-color: #abf5d1; background: var(--green); } .tile.good b { color: #006644; }
+    .risk { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 7px 0; border-top: 1px solid var(--line); }
+    .level { width: 68px; text-align: center; border-radius: 3px; font-size: 12px; font-weight: 700; padding: 2px 0; }
+    .level.high { background: #de350b; color: #fff; }
+    .level.medium { background: #fff0b3; }
+    .level.low { background: #ebecf0; color: #42526e; }
+    .thread { margin: 0 0 10px 78px; border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; background: #fafbfc; }
+    .thread a { color: var(--blue); text-decoration: none; }
+    .answer { border-left: 4px solid #00875a; background: var(--green); padding: 6px 10px; margin-bottom: 8px; white-space: pre-wrap; }
+    .post { white-space: pre-wrap; margin: 6px 0; }
+    .load { display: grid; grid-template-columns: 170px 1fr 110px; gap: 10px; align-items: center; margin: 3px 0; }
+    .meter { height: 8px; background: #ebecf0; border-radius: 4px; }
+    .meter i { display: block; height: 8px; background: var(--blue); border-radius: 4px; }
   </style>
 </head>
 <body>
   <header>Shift Handover</header>
   <main>
+
+    <div class="panel" id="board" style="display:none">
+      <div class="bar">
+        <h2>Risk board</h2>
+        <span id="boardFor" class="muted"></span>
+        <span class="spacer"></span>
+        <span id="fixNote" class="muted"></span>
+      </div>
+      <div id="tiles" class="tiles"></div>
+      <div id="risks"></div>
+      <h3>Who has how much</h3>
+      <div id="loads"></div>
+    </div>
 
     <div class="panel">
       <div class="bar">
@@ -85,15 +126,16 @@
           </select>
         </label>
         <span id="count" class="muted"></span>
+        <span id="pulled" class="muted"></span>
         <span class="spacer"></span>
         <span id="dirty">Unsaved changes</span>
-        <button onclick="pull()" title="Creates or refreshes the handover draft">Pull from ServiceNow</button>
+        <button id="pullBtn" onclick="pull()" title="Creates or refreshes the handover draft">Pull from ServiceNow</button>
         <button onclick="copySummary()">Copy summary</button>
-        <button onclick="addRow()">+ Add incident</button>
-        <button class="primary saved-only" onclick="save()">Save (Ctrl+S)</button>
-        <button class="draft-only" onclick="discardDraft()">Discard draft</button>
-        <button class="draft-only" onclick="saveDraft()">Save draft (Ctrl+S)</button>
-        <button class="primary draft-only" onclick="completeHandover()">Handover complete</button>
+        <button id="addBtn" onclick="addRow()">+ Add incident</button>
+        <button id="saveBtn" class="primary saved-only" onclick="save()">Save (Ctrl+S)</button>
+        <button id="discardBtn" class="draft-only" onclick="discardDraft()">Discard draft</button>
+        <button id="draftBtn" class="draft-only" onclick="saveDraft()">Save draft (Ctrl+S)</button>
+        <button id="doneBtn" class="primary draft-only" onclick="completeHandover()">Handover complete</button>
       </div>
 
       <div id="note"></div>
@@ -107,6 +149,7 @@
           <button onclick="addPeople()">Add</button>
           <span id="chips" class="bar" style="margin:0"></span>
         </div>
+        <div id="teamNote"></div>
         <div class="bar" style="margin:0">
           <label>Assign selected to <select id="bulk"></select></label>
           <button onclick="assignSelected()">Assign</button>
@@ -119,14 +162,15 @@
         <table>
           <thead>
             <tr>
-              <th class="draft-only"><input type="checkbox" id="all" title="Select all open tickets" style="width:auto" onchange="selectAll(this.checked)"></th>
-              <th style="width:80px">Priority</th>
-              <th style="width:140px">Incident</th>
-              <th style="width:160px">Configuration Item</th>
+              <th class="draft-only" style="width:36px"><input type="checkbox" id="all" title="Select all open tickets" style="width:auto" onchange="selectAll(this.checked)"></th>
+              <th style="width:74px">Priority</th>
+              <th style="width:148px">Incident</th>
+              <th style="width:136px">Configuration Item</th>
               <th>Current Status</th>
+              <th>Shift Update</th>
               <th>Next Action</th>
-              <th style="width:130px">Assigned To</th>
-              <th></th>
+              <th style="width:190px">Assigned To</th>
+              <th style="width:92px"></th>
             </tr>
           </thead>
           <tbody id="tbody"></tbody>
@@ -150,12 +194,23 @@
 const $ = id => document.getElementById(id);
 let rows = [];
 let dirty = false;
-let current = {day: "", shift: ""};
-let draft = null;          // set while a handover draft is open (nothing is in Confluence yet)
-let team = [];             // people on the incoming shift
-const picked = new Set();  // rows ticked for bulk assign
+let current = {day: "", shift: ""};   // the shift the rows on screen belong to
+let version = null;                   // of the shift or draft as loaded; null = it did not load, so no saving
+let draft = null;                     // the open handover draft (nothing of it is in Confluence yet)
+let saved = false;                    // is this shift already in Confluence?
+let loadError = "";                   // why the shift on screen did not load
+let team = [];                        // people on the incoming shift
+const picked = new Set();             // rows ticked for bulk assign
 const NOBODY = "(unassigned)";
 const WEIGHT = {P1: 4, P2: 3, P3: 2, P4: 1};
+let loadNo = 0;                       // a slow, older load must not replace a newer one
+let marks = {};                       // incident -> "New" or "Changed" since this shift was opened
+let snUrl = "";
+let fixes = {};                       // incident -> Teams threads about it, or about one like it
+let fixKey = "";                      // the tickets those were asked for
+const opened = new Set();             // tickets whose past fix is showing on the risk board
+let showAll = false;                  // risk board: all tickets, not only the first 8
+const DAY_MS = 86400000;
 
 // Put your real service names from SSD here so everyone uses the same spelling.
 // Example: ["Payment Gateway", "Member Portal", "Claims API"]
@@ -184,19 +239,44 @@ function clearDirty() {
   $("dirty").style.display = "none";
 }
 
-// Keep in step with SHIFT_HOURS on the server
-function guessShift() {
-  const d = new Date(), m = d.getHours() * 60 + d.getMinutes();
-  if (m >= 390 && m < 870) return "Morning";      // 06:30-14:30
-  if (m >= 870 && m < 1350) return "Afternoon";   // 14:30-22:30
-  return "Night";
+// While a shift loads, saves or pulls, edits would be lost or land in the wrong shift.
+function lock(on) {
+  ["pullBtn", "saveBtn", "addBtn", "draftBtn", "discardBtn", "doneBtn"].forEach(id => $(id).disabled = on);
+  $("tbody").inert = $("teamPanel").inert = on;
 }
 
-const apiPath = () => `${$("day").value}/${$("shift").value}`;
+// Runs a request with the screen locked. Gives null if another shift was opened meanwhile.
+async function locked(text, request) {
+  const mine = loadNo;
+  if (text) setMsg(text);
+  lock(true);
+  let r;
+  try {
+    r = await request();
+  } finally {
+    if (mine === loadNo) lock(false);   // a newer load unlocks itself
+  }
+  return mine === loadNo ? r : null;
+}
 
-function fmtDate(iso) {
-  return new Date(iso + "T00:00:00").toLocaleDateString("en-GB",
-    {day: "numeric", month: "short", year: "numeric"});
+const send = (url, method, body) =>
+  api(url, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+
+const apiPath = () => `${current.day}/${current.shift}`;   // the shift on screen
+const fill = list => list.map(x => ({ci: "", assignee: "", ...x}));   // old rows may lack new fields
+const isOpen = r => r.state !== "resolved";
+const isNobody = r => !r.assignee.trim() || r.assignee === NOBODY;
+
+function showError(r, what) {
+  const detail = r.data && r.data.detail;
+  if (r.status === 422 && Array.isArray(detail)) {
+    const d = detail[0];
+    const i = d.loc.indexOf("rows");
+    const rowNo = (i >= 0 && typeof d.loc[i + 1] === "number") ? "Row " + (d.loc[i + 1] + 1) + ": " : "";
+    setMsg(rowNo + d.msg.replace("Value error, ", ""), "err");
+  } else {
+    setMsg(r.status ? `${what}: ${errorText(r.data, r.status)}` : `${what}. Is the server running?`, "err");
+  }
 }
 
 function setDraft(d) {
@@ -204,13 +284,41 @@ function setDraft(d) {
   team = d ? d.team : [];
   picked.clear();
   document.body.classList.toggle("drafting", !!d);
-  $("note").textContent = d
-    ? `DRAFT, not in Confluence yet. Handover from ${fmtDate(d.from_day)} ${d.from_shift} to ${d.shift}. ` +
-      `Add the people on this shift, assign the tickets, then click "Handover complete".`
-    : "";
+  if (d) $("note").textContent =
+    `DRAFT, not in Confluence yet. Handover from ${fmtDate(d.from_day)} ${d.from_shift} to ${d.shift}. ` +
+    `Check the people on this shift, assign the tickets, then click "Handover complete".`;
 }
 
-const fill = list => list.map(x => ({ci: "", assignee: "", ...x}));   // old rows may lack new fields
+function errorText(data, status) {
+  if (data && typeof data.detail === "string") return data.detail;
+  return "server answered " + status;
+}
+
+// Returns {ok, status, data}. data is null when the answer is not JSON; status 0 = no server.
+async function api(url, options) {
+  let r;
+  try {
+    r = await fetch(url, options);
+  } catch (e) {
+    return {ok: false, status: 0, data: null};
+  }
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* plain text error page */ }
+  return {ok: r.ok && data !== null, status: r.status, data};
+}
+
+function fmtDate(iso) {
+  return new Date(iso + "T00:00:00").toLocaleDateString("en-GB",
+    {day: "numeric", month: "short", year: "numeric"});
+}
+
+function age(iso) {
+  const hours = Math.floor((Date.now() - Date.parse(iso)) / 3600000);
+  if (!(hours >= 0)) return "";
+  if (hours < 24) return `${hours} h old`;
+  const days = Math.floor(hours / 24);
+  return `${days} day${days === 1 ? "" : "s"} old`;
+}
 
 async function load() {
   if (dirty && !confirm("You have unsaved changes. Discard them?")) {
@@ -218,26 +326,53 @@ async function load() {
     $("shift").value = current.shift;
     return;
   }
-  setMsg("");
-  const d = await (await fetch(`/draft/${apiPath()}`)).json();
-  let data = d.draft;
-  if (!data) {
-    const r = await fetch(`/shift/${apiPath()}`);
-    if (!r.ok) { setMsg("Could not load (" + r.status + ")", "err"); return; }
-    data = await r.json();
-  }
-  rows = fill(data.rows);
+  const mine = ++loadNo;
   current = {day: $("day").value, shift: $("shift").value};
+  // Empty the table first: rows of one shift must never be shown (or saved) under another.
+  rows = [];
+  version = null;
+  saved = false;
+  loadError = "";
+  marks = {};
+  fixKey = "";
+  opened.clear();
+  showAll = false;
   clearDirty();
-  setDraft(d.draft);
-  if (!d.draft && data.carried && rows.length)
-    $("note").textContent = 'Not handed over yet. These are the open incidents from the previous shift. ' +
-      'Click "Pull from ServiceNow" to start the handover.';
+  setDraft(null);
+  $("note").textContent = "";
+  $("pulled").textContent = "";
+  render();
+  setMsg("Loading...");
+  lock(true);
+
+  let r = await api(`/draft/${apiPath()}`);
+  let open = null;
+  if (r.ok) {
+    open = r.data.draft;
+    if (!open) r = await api(`/shift/${apiPath()}`);
+  }
+  if (mine !== loadNo) return;   // the newer load unlocks
+  lock(false);
+  if (!r.ok) {
+    loadError = `Could not load this shift: ${r.status ? errorText(r.data, r.status) : "the server is not running"} ` +
+                "It cannot be pulled or saved until it loads.";
+    setMsg(loadError, "err");
+    return;
+  }
+  setMsg("");
+  const data = open || r.data;
+  version = data.version;
+  saved = !open && !data.carried;
+  rows = fill(data.rows);
+  setDraft(open);
+  if (!open && data.carried) $("note").textContent =
+    "Not saved yet for this shift. " + (rows.length ? "Open incidents from the previous shift are filled in. " : "") +
+    'Click "Pull from ServiceNow" to start the handover.';
   render();
 }
 
 // ---------- handover draft ----------
-// Add what happened in ServiceNow to the message already on screen.
+// Adds what happened in ServiceNow (only with SN_WRITEBACK=1) to the message already on screen.
 function reportSnow(snow) {
   if (!snow) return;
   const skipped = Object.entries(snow.skipped).map(([n, why]) => `${n}: ${why}`);
@@ -250,10 +385,12 @@ function reportSnow(snow) {
 // With SN_WRITEBACK=1 a new owner is set on the incident as soon as it is chosen.
 async function pushOwners() {
   if (!draft || !draft.writeback) return;
-  const {ok, data, status} = await send(`/draft/${apiPath()}/assign`, "POST", {rows, team});
-  if (!ok) { showError(data, status); return; }
+  const r = await locked(null, () => send(`/draft/${apiPath()}/assign`, "POST", {rows, team, version}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Owners not saved"); return; }
+  version = r.data.version;
   clearDirty();
-  reportSnow(data.servicenow);
+  reportSnow(r.data.servicenow);
 }
 
 function addPeople() {
@@ -265,19 +402,16 @@ function addPeople() {
   render();
 }
 
-const isOpen = r => r.state !== "resolved";
-const isNobody = r => !r.assignee.trim() || r.assignee === NOBODY;
-
 // Someone on leave: their open tickets move to the others straight away.
 function removePerson(name) {
   team = team.filter(t => t !== name);
   const theirs = rows.filter(r => isOpen(r) && r.assignee === name);
   theirs.forEach(r => r.assignee = NOBODY);
-  if (team.length && theirs.length) autoAssign();
+  markDirty();
+  if (team.length && theirs.length) autoAssign();   // also renders and tells ServiceNow
+  else render();
   setMsg(`${name} removed.` + (theirs.length
     ? (team.length ? ` ${theirs.length} ticket(s) reassigned.` : ` ${theirs.length} ticket(s) now unassigned.`) : ""), "ok");
-  markDirty();
-  render();
 }
 
 function assignSelected() {
@@ -317,7 +451,7 @@ function autoAssign() {
 
 // "block" items stop Handover complete, "warn" items only ask for a second look
 function readiness() {
-  const list = (test) => rows.filter(test).map(r => r.incident || "(no number)");
+  const list = test => rows.filter(test).map(r => r.incident || "(no number)");
   const checks = [
     ["block", "Not assigned", list(r => isOpen(r) && isNobody(r))],
     ["block", "Missing incident number or current status", list(r => !r.incident.trim() || !r.status.trim())],
@@ -332,6 +466,8 @@ function readiness() {
 
 function renderDraft() {
   if (!draft) return;
+  $("teamNote").textContent = draft.team_note || "";
+  $("teamNote").className = team.length ? "" : "warn";
   const chips = $("chips");
   chips.replaceChildren();
   team.forEach(n => {
@@ -339,7 +475,8 @@ function renderDraft() {
     const urgent = mine.filter(r => r.priority <= "P2").length;
     chips.append(el("span", {className: "chip"},
       `${n}: ${mine.length}` + (urgent ? ` (${urgent} urgent)` : ""),
-      el("button", {textContent: "\u2715", title: "Not available: remove and share their tickets", onclick: () => removePerson(n)})));
+      el("button", {textContent: "\u2715", title: "Not available: remove and share their tickets",
+                    onclick: () => removePerson(n)})));
   });
   const bulk = $("bulk"), chosen = bulk.value;
   bulk.replaceChildren(el("option", {value: "", textContent: team.length ? "Choose person" : "Add people first"}));
@@ -358,27 +495,32 @@ function renderChecks() {
     textContent: `${kind === "block" ? "\u2717" : "!"} ${label}: ${ids.join(", ")}`})));
 }
 
-function ownerSelect(r, tr) {
-  const sel = el("select", {className: "owner", onchange: e => { r.assignee = e.target.value; markDirty(); render(); pushOwners(); }});
+function ownerSelect(r) {
+  const sel = el("select", {className: "owner",
+                            onchange: e => { r.assignee = e.target.value; markDirty(); render(); pushOwners(); }});
   const names = [NOBODY, ...team];
   if (r.assignee && !names.includes(r.assignee)) names.push(r.assignee);
   names.forEach(n => sel.append(el("option", {value: n, textContent: n === NOBODY ? "Unassigned" : n,
-                                             selected: n === (r.assignee || NOBODY)})));
+                                              selected: n === (r.assignee || NOBODY)})));
   return sel;
 }
 
 async function saveDraft() {
-  const r = await fetch(`/draft/${apiPath()}`, {
-    method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify({rows, team}),
-  });
-  if (!r.ok) { setMsg("Could not save the draft (" + r.status + ")", "err"); return; }
+  if ($("draftBtn").disabled) return;
+  const r = await locked("Saving draft...", () => send(`/draft/${apiPath()}`, "PUT", {rows, team, version}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Could not save the draft"); return; }
+  version = r.data.version;
   clearDirty();
   setMsg("Draft saved. Nothing is in Confluence yet.", "ok");
 }
 
 async function discardDraft() {
-  if (!confirm("Throw away this draft, including assignments?")) return;
-  await fetch(`/draft/${apiPath()}`, {method: "DELETE"});
+  const note = draft.writeback ? "\n\nOwners already set in ServiceNow stay as they are." : "";
+  if (!confirm("Throw away this draft, including assignments?" + note)) return;
+  const r = await locked(null, () => api(`/draft/${apiPath()}`, {method: "DELETE"}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Could not discard the draft"); return; }
   clearDirty();
   await load();
   setMsg("Draft discarded.", "ok");
@@ -386,46 +528,26 @@ async function discardDraft() {
 
 async function completeHandover() {
   const found = readiness();
-  const blocked = found.filter(c => c[0] === "block");
-  if (blocked.length) { setMsg("Fix the items marked \u2717 first.", "err"); return; }
+  if (found.some(c => c[0] === "block")) { setMsg("Fix the items marked \u2717 first.", "err"); return; }
   const warnings = found.map(c => `- ${c[1]}: ${c[2].join(", ")}`).join("\n");
   const open = rows.filter(isOpen).length;
-  if (!confirm(`Publish to Confluence?\n\n${open} open ticket(s) to ${$("shift").value}, ` +
+  if (!confirm(`Publish to Confluence?\n\n${open} open ticket(s) to ${current.shift}, ` +
                `${rows.length - open} resolved to ${draft.from_shift}.` +
                (draft.writeback ? "\n\nThe new owners are also set on the incidents in ServiceNow." : "") +
                (warnings ? `\n\nStill worth a look:\n${warnings}` : ""))) return;
-  setMsg("Publishing to Confluence...");
-  const {ok, data, status} = await send(`/draft/${apiPath()}/complete`, "POST", {rows});
-  if (!ok) { showError(data, status); return; }
+  const r = await locked("Publishing to Confluence...",
+                         () => send(`/draft/${apiPath()}/complete`, "POST", {rows, version}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Not published"); return; }
   clearDirty();
   await load();
-  setMsg(`Handover complete: ${data.open} open, ${data.resolved} resolved. Saved to Confluence.`, "ok");
-  reportSnow(data.servicenow);
-  $("msg").append(" ", el("a", {href: data.page_url, target: "_blank", textContent: "Open page"}));
-}
-
-async function send(url, method, body) {
-  try {
-    const r = await fetch(url, {method, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    return {ok: r.ok, status: r.status, data: await r.json()};
-  } catch (e) {
-    return {ok: false, status: 0, data: {detail: "Is the server running?"}};
-  }
-}
-
-function showError(data, status) {
-  if (status === 422 && Array.isArray(data.detail)) {
-    const d = data.detail[0];
-    const i = d.loc.indexOf("rows");
-    const rowNo = (i >= 0 && typeof d.loc[i + 1] === "number") ? "Row " + (d.loc[i + 1] + 1) + ": " : "";
-    setMsg(rowNo + d.msg.replace("Value error, ", ""), "err");
-  } else {
-    setMsg("Error: " + (data.detail || status), "err");
-  }
+  setMsg(`Handover complete: ${r.data.open} open, ${r.data.resolved} resolved. Saved to Confluence.`, "ok");
+  reportSnow(r.data.servicenow);
+  $("msg").append(" ", el("a", {href: r.data.page_url, target: "_blank", rel: "noopener", textContent: "Open page"}));
 }
 
 function addRow() {
-  rows.push({priority: "P3", incident: "", ci: "", status: "", next_action: "",
+  rows.push({priority: "P3", incident: "", ci: "", status: "", update: "", next_action: "",
              assignee: draft ? NOBODY : "", state: "open", root_cause: "", fix: ""});
   markDirty();
   render();
@@ -433,29 +555,62 @@ function addRow() {
 
 function copySummary() {
   const open = rows.filter(r => r.state !== "resolved");
-  const lines = [`Handover ${$("day").value} ${$("shift").value}: ${open.length} open`];
+  const lines = [`Handover ${current.day} ${current.shift}: ${open.length} open`];
   open.forEach(r => lines.push(
-    `${r.priority} ${r.incident} [${r.ci}] ${r.status} | Next: ${r.next_action || "-"} | Owner: ${r.assignee}`));
+    `${r.priority} ${r.incident} [${r.ci}] ${r.status}${r.update ? " | Update: " + r.update : ""}` +
+    ` | Next: ${r.next_action || "-"} | Owner: ${r.assignee}`));
   navigator.clipboard.writeText(lines.join("\n")).then(
     () => setMsg("Summary copied.", "ok"),
     () => setMsg("Could not copy, the browser blocked clipboard access.", "err"));
 }
 
-async function pull() {
-  if (!draft && dirty && !confirm("Unsaved edits on this shift will be replaced by the handover draft. Continue?")) return;
-  setMsg("Pulling from ServiceNow...");
-  // In a draft, send what is on screen so edits and assignments are kept.
-  const {ok, data, status} = await send(`/draft/${apiPath()}/pull`, "POST", draft ? {rows, team} : {});
-  if (!ok) { showError(data, status); return; }
-  rows = fill(data.rows);
-  current = {day: $("day").value, shift: $("shift").value};
-  clearDirty();
-  setDraft(data);
-  render();
+// Marks what the pull changed and describes it.
+function notePull(data) {
+  data.added.forEach(n => marks[n] = "New");
+  [...data.updated, ...data.resolved].forEach(n => marks[n] = marks[n] || "Changed");
+  $("pulled").textContent = "Last pulled at " + data.pulled_at.slice(11, 16);
   let msg = `Pulled ${data.pulled} tickets: ${data.added.length} new, ${data.updated.length} updated, ${data.resolved.length} resolved.`;
   if (data.flagged.length) msg += ` ${data.flagged.length} resolved in ServiceNow without root cause/fix (flagged).`;
+  if (data.left.length) msg += ` ${data.left.length} canceled, moved or not found in ServiceNow (flagged, check them).`;
+  return msg;
+}
+
+// A shift not yet in Confluence: pulling creates or refreshes its handover draft.
+// A shift already saved: pulling updates the rows on screen, then Save.
+async function pull() {
+  if (version === null) { setMsg(loadError || "This shift is still loading.", "err"); return; }
+  if (!draft && saved) return refreshSaved();
+  if (!draft && dirty && !confirm("Unsaved edits on this shift will be replaced by the handover draft. Continue?")) return;
+  // In a draft, send what is on screen so edits and assignments are kept.
+  const r = await locked("Pulling from ServiceNow...",
+                         () => send(`/draft/${apiPath()}/pull`, "POST", draft ? {rows, team, version} : {}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Pull failed"); return; }
+  rows = fill(r.data.rows);
+  version = r.data.version;
+  clearDirty();
+  setDraft(r.data);
+  const msg = notePull(r.data);
+  fixKey = "";   // ask Teams again
+  render();
   setMsg(msg + " Draft saved.", "ok");
-  reportSnow(data.servicenow);
+  reportSnow(r.data.servicenow);
+}
+
+async function refreshSaved() {
+  // Merge happens on the server (same rules as the automated /sync), against the rows on screen,
+  // so unsaved edits are kept. Nothing is saved until you click Save.
+  const r = await locked("Pulling from ServiceNow...",
+                         () => send(`/sync/${apiPath()}/preview`, "POST", {rows}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Pull failed"); return; }
+  const changes = r.data.added.length + r.data.updated.length + r.data.resolved.length;
+  rows = r.data.rows;
+  if (changes) markDirty();
+  const msg = notePull(r.data);
+  fixKey = "";
+  render();
+  setMsg(msg + " Add your updates and next actions, then Save.", "ok");
 }
 
 function render() {
@@ -467,6 +622,7 @@ function render() {
 
   rows.forEach((r, i) => {
     const resolved = r.state === "resolved";
+    const fromSn = Boolean(r.sn_state);
     const tr = el("tr", {className: r.priority.toLowerCase() + (resolved ? " resolved" : "")});
 
     const pri = el("select", {onchange: e => { r.priority = e.target.value; tr.className =
@@ -482,9 +638,12 @@ function render() {
     const ci = el("input", {value: r.ci, placeholder: "Service name",
                             oninput: e => r.ci = e.target.value});
     ci.setAttribute("list", "services");
-    const st = el("textarea", {value: r.status, rows: 2,
+    const st = el("textarea", {value: r.status, rows: 5, readOnly: fromSn,
+                               title: fromSn ? "Title from ServiceNow. Write your own notes under Shift Update." : "",
                                oninput: e => r.status = e.target.value});
-    const na = el("textarea", {value: r.next_action, rows: 2,
+    const up = el("textarea", {value: r.update || "", rows: 5, placeholder: "What happened this shift",
+                               oninput: e => r.update = e.target.value});
+    const na = el("textarea", {value: r.next_action, rows: 5,
                                oninput: e => r.next_action = e.target.value});
     const asg = draft && !resolved ? ownerSelect(r) : el("input", {value: r.assignee, placeholder: "Name",
                              oninput: e => r.assignee = e.target.value});
@@ -494,6 +653,7 @@ function render() {
     if (!resolved) pick.append(el("input", {type: "checkbox", checked: picked.has(r), onchange: e => {
       e.stopPropagation();   // ticking a box is not an edit
       e.target.checked ? picked.add(r) : picked.delete(r);
+      $("all").checked = picked.size > 0 && rows.filter(isOpen).every(x => picked.has(x));
     }}));
     if (draft && !resolved && isNobody(r)) tr.classList.add("nobody");
 
@@ -508,15 +668,27 @@ function render() {
       }}));
     actions.append(el("button", {
       textContent: resolved ? "Reopen" : "Resolve",
-      onclick: () => { r.state = resolved ? "open" : "resolved"; markDirty(); render(); }}));
+      onclick: () => { r.state = resolved ? "open" : "resolved"; picked.delete(r); markDirty(); render(); }}));
     actions.append(el("button", {textContent: "Delete",
-      onclick: () => { rows.splice(i, 1); markDirty(); render(); }}));
+      onclick: () => { rows.splice(i, 1); picked.delete(r); markDirty(); render(); }}));
 
-    const stateTag = el("span", {className: "tag " + (resolved ? "ok" : "open"),
-                                 textContent: resolved ? "Resolved" : (r.sn_state || "Open"),
-                                 title: "State in ServiceNow"});
-    tr.append(pick, el("td", {}, pri), el("td", {}, inc, el("div", {className: "sn-state"}, stateTag)), el("td", {}, ci),
-              el("td", {}, st), el("td", {}, na), owner, actions);
+    const tags = el("div", {className: "sn-state"});
+    if (marks[r.incident]) tags.append(el("span", {className: "tag " + marks[r.incident].toLowerCase(),
+                                                   textContent: marks[r.incident]}));
+    tags.append(el("span", {className: "tag " + (resolved ? "ok" : "open"),
+                            textContent: resolved ? "Resolved" : (r.sn_state || "Open"),
+                            title: "State in ServiceNow"}));
+
+    const info = el("div", {className: "sn-info muted"});
+    if (fromSn && snUrl) {
+      const target = "incident.do?sysparm_query=number=" + r.incident;
+      info.append(el("a", {href: `${snUrl}/nav_to.do?uri=${encodeURIComponent(target)}`,
+                           target: "_blank", rel: "noopener", textContent: "Open in ServiceNow"}));
+    }
+    if (r.opened_at && age(r.opened_at)) info.append(el("div", {textContent: age(r.opened_at)}));
+
+    tr.append(pick, el("td", {}, pri), el("td", {}, inc, tags, info), el("td", {}, ci),
+              el("td", {}, st), el("td", {}, up), el("td", {}, na), owner, actions);
     tb.append(tr);
 
     if (resolved) {
@@ -527,14 +699,132 @@ function render() {
         el("label", {textContent: "Fix steps"}),
         el("textarea", {value: r.fix, rows: 2, oninput: e => r.fix = e.target.value}));
       const tr2 = el("tr", {className: "resolved"});
-      tr2.append(el("td", {className: "draft-only"}), el("td"), el("td", {colSpan: 6}, box));
+      tr2.append(el("td", {className: "draft-only"}), el("td"), el("td", {colSpan: 7}, box));
       tb.append(tr2);
     }
   });
   renderDraft();
+  renderBoard();
+  loadPastFixes();
+}
+
+// ---------- risk board ----------
+const ticketNo = r => r.incident.trim().toUpperCase();
+
+// How much a ticket could hurt the next shift, and why.
+function riskOf(r) {
+  const reasons = [];
+  let score = {P1: 8, P2: 5, P3: 2, P4: 1}[r.priority] || 0;
+  const add = (points, why) => { score += points; reasons.push(why); };
+  if (isNobody(r)) add(4, "nobody owns it");
+  const days = Math.floor((Date.now() - Date.parse(r.opened_at)) / DAY_MS);   // NaN when not known
+  if (days >= 3) add(days >= 7 ? 3 : 2, `open ${days} days`);
+  if (r.priority <= "P2" && !(r.next_action || "").trim()) add(2, "no next action");
+  if (!(r.update || "").trim()) add(1, "no shift update");
+  if (/\[(Resolved|Canceled|Now with|Not found)/.test(r.status)) add(2, "check it in ServiceNow");
+  return {r, score, reasons, level: score >= 8 ? "high" : score >= 5 ? "medium" : "low"};
+}
+
+function tile(number, label, kind = "") {
+  return el("div", {className: "tile " + kind}, el("b", {textContent: number}), el("span", {textContent: label}));
+}
+
+function when(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleString("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+}
+
+// One Teams thread: what was done first, then the whole conversation.
+function threadView(t) {
+  const head = el("div", {className: "rhead"}, el("strong", {textContent: t.subject}),
+    el("span", {className: "tag open", textContent: t.why}), el("span", {className: "muted", textContent: when(t.at)}));
+  if (t.url.startsWith("https://"))
+    head.append(el("a", {href: t.url, target: "_blank", rel: "noopener", textContent: "Open in Teams"}));
+  const box = el("div", {className: "thread"}, head);
+  if (t.answer) box.append(el("div", {className: "answer", textContent: `What was done (${t.answer.who}): ${t.answer.text}`}));
+  const talk = el("details", {open: !t.answer}, el("summary", {textContent: `Whole conversation (${t.posts.length})`}));
+  t.posts.forEach(p => talk.append(el("div", {className: "post"}, el("b", {textContent: `${p.who}, ${when(p.at)}: `}), p.text)));
+  box.append(talk);
+  return box;
+}
+
+function renderBoard() {
+  const open = rows.filter(isOpen);
+  $("board").style.display = open.length ? "" : "none";
+  if (!open.length) return;
+  const risks = open.map(riskOf).sort((a, b) => b.score - a.score);
+  const count = test => open.filter(test).length;
+  const high = risks.filter(x => x.level === "high").length;
+  const nobody = count(isNobody);
+  const known = count(r => fixes[ticketNo(r)]);
+  $("boardFor").textContent = `${fmtDate(current.day)}, ${current.shift}`;
+  $("tiles").replaceChildren(
+    tile(open.length, "open tickets"),
+    tile(high, "high risk", high ? "bad" : ""),
+    tile(count(r => r.priority <= "P2"), "P1 and P2"),
+    tile(nobody, "without an owner", nobody ? "bad" : ""),
+    tile(count(r => Date.now() - Date.parse(r.opened_at) >= 3 * DAY_MS), "open 3 days or more"),
+    tile(known, "with a past fix", known ? "good" : ""));
+
+  const list = $("risks");
+  list.replaceChildren();
+  risks.slice(0, showAll ? risks.length : 8).forEach(({r, reasons, level}) => {
+    const number = ticketNo(r), found = fixes[number] || [];
+    const item = el("div", {className: "risk"},
+      el("span", {className: "level " + level, textContent: level.toUpperCase()}),
+      el("span", {className: "badge " + r.priority.toLowerCase(), textContent: r.priority}),
+      el("strong", {textContent: r.incident || "(no number)"}),
+      el("span", {textContent: r.ci}),
+      el("span", {textContent: isNobody(r) ? "" : r.assignee}),
+      el("span", {className: "muted", textContent: reasons.join(" · ")}),
+      el("span", {className: "spacer"}));
+    if (found.length) item.append(el("button", {
+      textContent: (opened.has(number) ? "Hide past fix" : "Past fix") + ` (${found.length})`,
+      onclick: () => { opened.has(number) ? opened.delete(number) : opened.add(number); renderBoard(); }}));
+    list.append(item);
+    if (opened.has(number)) found.forEach(t => list.append(threadView(t)));
+  });
+  if (risks.length > 8) list.append(el("button", {textContent: showAll ? "Show fewer" : `Show all ${risks.length}`,
+    onclick: () => { showAll = !showAll; renderBoard(); }}));
+
+  const people = new Map(team.map(n => [n, []]));
+  open.forEach(r => {
+    const who = isNobody(r) ? "Unassigned" : r.assignee;
+    if (!people.has(who)) people.set(who, []);
+    people.get(who).push(r);
+  });
+  const most = Math.max(1, ...[...people.values()].map(t => t.length));
+  $("loads").replaceChildren(...[...people].map(([who, theirs]) => {
+    const urgent = theirs.filter(r => r.priority <= "P2").length;
+    const bar = el("i");
+    bar.style.width = `${100 * theirs.length / most}%`;
+    return el("div", {className: "load"}, el("span", {textContent: who}), el("div", {className: "meter"}, bar),
+      el("span", {className: "muted", textContent: `${theirs.length}` + (urgent ? ` (${urgent} urgent)` : "")}));
+  }));
+}
+
+// Asks Teams once for each set of open tickets. The server keeps the channel for a few minutes.
+async function loadPastFixes() {
+  const tickets = rows.filter(r => isOpen(r) && r.incident.trim()).slice(0, 300)
+    .map(r => ({incident: ticketNo(r).slice(0, 40), ci: r.ci.slice(0, 300), status: r.status.slice(0, 4000)}));
+  const key = JSON.stringify(tickets);
+  if (key === fixKey) return;
+  fixKey = key;
+  if (!tickets.length) { fixes = {}; return; }
+  $("fixNote").textContent = "Looking for past fixes in Teams...";
+  const r = await send("/pastfix", "POST", {tickets});
+  if (key !== fixKey) return;   // the tickets changed meanwhile
+  fixes = r.ok ? r.data.results : {};
+  $("fixNote").textContent = r.ok ? r.data.note : "Past fixes: " + errorText(r.data, r.status);
+  renderBoard();
 }
 
 async function save() {
+  if ($("saveBtn").disabled) return;   // Ctrl+S while a pull or save is running
+  if (version === null) {
+    setMsg(loadError || "This shift is still loading.", "err");
+    return;
+  }
   for (const r of rows) {
     r.incident = r.incident.trim();
     r.ci = r.ci.trim();
@@ -544,20 +834,14 @@ async function save() {
     setMsg("Every row needs incident number, configuration item, current status and assignee", "err");
     return;
   }
-  setMsg("Saving...");
-  const r = await fetch(`/shift/${$("day").value}/${$("shift").value}`, {
-    method: "PUT",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({rows}),
-  });
-  const data = await r.json();
-  if (r.ok) {
-    setMsg("Saved.", "ok");
-    $("note").textContent = "";
-    clearDirty();
-  } else {
-    showError(data, r.status);
-  }
+  const r = await locked("Saving...", () => send(`/shift/${apiPath()}`, "PUT", {rows, version}));
+  if (!r) return;
+  if (!r.ok) { showError(r, "Not saved"); return; }
+  version = r.data.version;
+  saved = true;
+  setMsg("Saved.", "ok");
+  $("note").textContent = "";
+  clearDirty();
 }
 
 function line(label, text) {
@@ -579,7 +863,7 @@ function resultCard(it) {
   card.append(head);
   card.append(el("div", {className: "muted",
     textContent: `${fmtDate(it.day)} · ${it.shift} · Assigned to ${it.assignee || "-"}`}));
-  [line("Status", it.status), line("Next action", it.next_action),
+  [line("Status", it.status), line("Shift update", it.update), line("Next action", it.next_action),
    line("Root cause", it.root_cause), line("Fix", it.fix)]
     .filter(Boolean).forEach(x => card.append(x));
   card.append(el("a", {href: it.url, target: "_blank", textContent: "Open Confluence page"}));
@@ -591,34 +875,42 @@ async function search() {
   const term = $("q").value.trim();
   if (!term) return;
   results.replaceChildren(el("div", {className: "empty", textContent: "Searching..."}));
-  const r = await fetch("/search?q=" + encodeURIComponent(term));
+  const r = await api("/search?q=" + encodeURIComponent(term));
   if (!r.ok) { results.replaceChildren(el("div", {className: "empty", textContent: "Search failed (" + r.status + ")"})); return; }
-  const items = await r.json();
   results.replaceChildren();
-  if (!items.length) {
+  if (!r.data.length) {
     results.append(el("div", {className: "empty",
       textContent: "No results. New pages can take a few seconds to become searchable."}));
     return;
   }
-  items.forEach(it => results.append(resultCard(it)));
+  r.data.forEach(it => results.append(resultCard(it)));
 }
 
-$("tbody").addEventListener("input", () => { markDirty(); renderChecks(); });
+$("tbody").addEventListener("input", () => { markDirty(); renderChecks(); renderBoard(); });
 $("person").addEventListener("keydown", e => { if (e.key === "Enter") addPeople(); });
-$("tbody").addEventListener("change", markDirty);
+$("tbody").addEventListener("change", () => { markDirty(); renderBoard(); loadPastFixes(); });
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); draft ? saveDraft() : save(); }
 });
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
-$("day").value = new Date().toLocaleDateString("en-CA");  // local date as YYYY-MM-DD
-$("shift").value = guessShift();
-// open the latest unfinished handover, if there is one
-fetch("/drafts").then(r => r.json()).then(list => {
-  if (list.length) { $("day").value = list[0].day; $("shift").value = list[0].shift; }
+// The server knows the shift times, including that Night after midnight belongs to the day before.
+async function start() {
+  const [now, config, drafts] = await Promise.all([api("/now"), api("/config"), api("/drafts")]);
+  if (config.ok) snUrl = config.data.sn_url;
+  if (!now.ok) {
+    setMsg("Could not read the current shift from the server. Choose the date and shift.", "err");
+    return;
+  }
+  // an unfinished handover for this shift or a later one opens first
+  const order = d => `${d.day} ${["Morning", "Afternoon", "Night"].indexOf(d.shift)}`;
+  const open = drafts.ok && drafts.data.length && order(drafts.data[0]) >= order(now.data) ? drafts.data[0] : now.data;
+  $("day").value = open.day;
+  $("shift").value = open.shift;
   load();
-});
+}
+start();
 </script>
 </body>
 </html>

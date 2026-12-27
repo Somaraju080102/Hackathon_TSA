@@ -1,0 +1,76 @@
+{
+  "value": [
+    {
+      "id": "1001",
+      "messageType": "message",
+      "createdDateTime": "2026-11-08T05:10:00Z",
+      "subject": "INC0009001 Member Portal login failures",
+      "webUrl": "",
+      "from": {"user": {"displayName": "Asha Menon"}},
+      "body": {"contentType": "html", "content": "<p>Members cannot log in to the portal. Authentication requests time out after 30 seconds.</p>"},
+      "replies": [
+        {"id": "1002", "messageType": "message", "createdDateTime": "2026-11-08T05:25:00Z",
+         "from": {"user": {"displayName": "Ben Carter"}},
+         "body": {"contentType": "html", "content": "<p>Checked the portal pods, they are healthy. The identity provider connection pool is full.</p>"}},
+        {"id": "1003", "messageType": "message", "createdDateTime": "2026-11-08T05:55:00Z",
+         "from": {"user": {"displayName": "Ben Carter"}},
+         "body": {"contentType": "html", "content": "<p>Fixed: restarted the identity service and raised the pool limit from 50 to 200. Logins are working again.</p>"}}
+      ]
+    },
+    {
+      "id": "1100",
+      "messageType": "message",
+      "createdDateTime": "2026-11-19T11:00:00Z",
+      "subject": "Claims API slow again",
+      "webUrl": "",
+      "from": {"user": {"displayName": "Esha Nair"}},
+      "body": {"contentType": "html", "content": "<p>Claims API response time is above 5 seconds since the morning batch.</p>"},
+      "replies": [
+        {"id": "1101", "messageType": "message", "createdDateTime": "2026-11-19T11:20:00Z",
+         "from": {"user": {"displayName": "Farah Khan"}},
+         "body": {"contentType": "html", "content": "<p>Restarting one node did not help, not fixed.</p>"}},
+        {"id": "1102", "messageType": "message", "createdDateTime": "2026-11-19T12:40:00Z",
+         "from": {"user": {"displayName": "Farah Khan"}},
+         "body": {"contentType": "html", "content": "<p>Root cause: a missing index on the claims history table.<br>We added the index and response time is back under 1 second.</p>"}}
+      ]
+    },
+    {
+      "id": "1200",
+      "messageType": "message",
+      "createdDateTime": "2026-12-02T09:30:00Z",
+      "subject": "Reporting server disk almost full",
+      "webUrl": "",
+      "from": {"user": {"displayName": "Dev Sharma"}},
+      "body": {"contentType": "html", "content": "<p>Disk usage on the reporting server is at 92 percent. Reporting DB exports are failing.</p>"},
+      "replies": [
+        {"id": "1201", "messageType": "message", "createdDateTime": "2026-12-02T10:05:00Z",
+         "from": {"user": {"displayName": "Dev Sharma"}},
+         "body": {"contentType": "html", "content": "<p>Cleared old export files, about 120 GB, and added a weekly cleanup job. Resolved.</p>"}}
+      ]
+    },
+    {
+      "id": "1300",
+      "messageType": "message",
+      "createdDateTime": "2026-12-24T04:20:00Z",
+      "subject": "INC0010101 portal login, P1",
+      "webUrl": "",
+      "from": {"user": {"displayName": "Chitra Das"}},
+      "body": {"contentType": "html", "content": "<p>INC0010101: members cannot log in again. Vendor is joining the call.</p>"},
+      "replies": [
+        {"id": "1301", "messageType": "message", "createdDateTime": "2026-12-24T07:40:00Z",
+         "from": {"user": {"displayName": "Chitra Das"}},
+         "body": {"contentType": "html", "content": "<p>Vendor is checking the identity provider logs. Is the pool limit still 200?</p>"}}
+      ]
+    },
+    {
+      "id": "1400",
+      "messageType": "message",
+      "createdDateTime": "2026-12-10T08:00:00Z",
+      "subject": "Team lunch on Friday",
+      "webUrl": "",
+      "from": {"user": {"displayName": "Asha Menon"}},
+      "body": {"contentType": "html", "content": "<p>Lunch is at 1 pm on Friday.</p>"},
+      "replies": []
+    }
+  ]
+}

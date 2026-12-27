@@ -1,4 +1,4 @@
-"""ServiceNow client for the handover app (read only).
+"""ServiceNow client for the handover app. Reads only, unless SN_WRITEBACK=1 (owner and work note).
 
 Pulls three sets of incidents for the assignment group:
   1. open: active and not Resolved/Closed/Canceled, of any age (no shift time filter)
@@ -11,16 +11,19 @@ Settings (Codespaces secrets / environment variables):
   SN_USER      integration user (read-only roles are enough)
   SN_PASS      its password
   SERVICENOW_ASSIGNMENT_GROUP  assignment group name (required; SN_GROUP is still read as a fallback)
-  SN_TZ        time zone set on the SN_USER profile in ServiceNow (default UTC).
-               Date filters are written in that zone, so it must match.
+  SN_TZ        time zone of the SN_USER profile in ServiceNow (default UTC). Only used to narrow
+               the resolved-ticket query; times are checked against ServiceNow's stored UTC values,
+               so it does not have to be exact.
   SN_RCA_FIELD field used as root cause (default close_code, e.g. u_root_cause on many instances)
   SN_FIX_FIELD field used as fix        (default close_notes)
   SN_MOCK=1    use the sample tickets below, no ServiceNow call
+  SN_WRITEBACK=1  set assigned_to and a work note when an owner is chosen in a handover draft
 """
 import logging
 import os
+import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -29,13 +32,13 @@ import requests
 PAGE_SIZE = 200
 MAX_ROWS = 1000
 TIMEOUT = 20
+TZ_SLACK = timedelta(hours=14)     # widest gap between SN_TZ and the real profile time zone
 RESOLVED_STATES = {"resolved", "closed"}
 # Resolved (6) incidents stay active=true until they close, so "open" also excludes these states.
 NOT_OPEN_STATES = RESOLVED_STATES | {"canceled", "cancelled"}
 OPEN_FILTER = "^stateNOT IN6,7,8"      # 6 Resolved, 7 Closed, 8 Canceled
 
 log = logging.getLogger("handover.servicenow")
-
 
 # Sample tickets in the same shape ServiceNow's Table API returns (display values on)
 MOCK_TICKETS = [
@@ -126,14 +129,14 @@ def _get(url, auth, params):
             time.sleep(2)
 
 
-def _query(table_url, auth, query, fields, display="true"):
+def _query(table_url, auth, query, fields, display="all"):
     """All records for an encoded query, following pages until fewer than PAGE_SIZE come back."""
     out, offset = [], 0
     while offset < MAX_ROWS:
         r = _get(table_url, auth, {
             "sysparm_query": query,
             "sysparm_fields": fields,
-            "sysparm_display_value": display,
+            "sysparm_display_value": display,   # "all" = shown text plus the stored (UTC) value
             "sysparm_exclude_reference_link": "true",
             "sysparm_limit": PAGE_SIZE,
             "sysparm_offset": offset,
@@ -150,6 +153,16 @@ def _query(table_url, auth, query, fields, display="true"):
     return out
 
 
+def _fields():
+    return ["number", "priority", "state", "short_description", "cmdb_ci", "assigned_to",
+            "opened_at", "resolved_at", _rca_field(), _fix_field()]
+
+
+def public_url():
+    """Instance address for links in the page (no credentials)."""
+    return os.environ.get("SN_URL", "").strip().rstrip("/")
+
+
 def fetch_incidents(start=None, end=None):
     """Raw incidents for the group: open and unassigned ones of any age, plus those
     resolved or closed between start and end (if given)."""
@@ -159,8 +172,7 @@ def fetch_incidents(start=None, end=None):
     url, auth = _cfg()
     group = _group()
     table = f"{url}/api/now/table/incident"
-    fields = ",".join(["number", "priority", "state", "short_description", "cmdb_ci",
-                       "assigned_to", "resolved_at", _rca_field(), _fix_field()])
+    fields = ",".join(_fields())
     base = f"assignment_group.name={group}^active=true"
 
     open_ = _still_open(_query(table, auth, f"{base}{OPEN_FILTER}^ORDERBYpriority", fields))
@@ -168,9 +180,9 @@ def fetch_incidents(start=None, end=None):
                                     fields))
     closed = []
     if start and end:
-        q = (f"stateIN6,7^assignment_group.name={group}^resolved_atBETWEEN{_sn_time(start)}@{_sn_time(end)}"
-             "^ORDERBYpriority")
-        closed = _query(table, auth, q, fields)
+        q = (f"stateIN6,7^assignment_group.name={group}^resolved_atBETWEEN"
+             f"{_sn_time(start - TZ_SLACK)}@{_sn_time(end + TZ_SLACK)}^ORDERBYpriority")
+        closed = [t for t in _query(table, auth, q, fields) if _between(t.get("resolved_at"), start, end)]
 
     log.info("ServiceNow returned for group %r: open %d (unassigned %d), closed in shift %d",
              group, len(open_), len(unassigned), len(closed))
@@ -181,7 +193,7 @@ def fetch_incidents(start=None, end=None):
 
     found = {}
     for t in open_ + unassigned + closed:
-        found[t["number"]] = t
+        found[_s(t.get("number"))] = t
     return list(found.values())
 
 
@@ -195,9 +207,28 @@ def _s(v):
     return v.strip() if isinstance(v, str) else ""
 
 
+def _utc(v):
+    """A ServiceNow date-time as an aware datetime, or None. ServiceNow sends the stored value in UTC;
+    a plain string is what the SN_TZ user would see."""
+    if isinstance(v, dict):
+        text, zone = v.get("value", ""), timezone.utc
+    else:
+        text, zone = v, _zone("SN_TZ", "UTC")
+    try:
+        return datetime.strptime(text or "", "%Y-%m-%d %H:%M:%S").replace(tzinfo=zone).astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _between(value, start, end):
+    at = _utc(value)
+    return at is None or start <= at <= end
+
+
 def to_row(t):
     """One ServiceNow incident -> handover row (plus a 'snow_resolved' hint used by the merge)."""
     resolved = _s(t.get("state")).lower() in RESOLVED_STATES
+    opened = _utc(t.get("opened_at"))
     return {
         "priority": _priority(_s(t.get("priority"))),
         "incident": _s(t.get("number")).upper(),
@@ -206,6 +237,7 @@ def to_row(t):
         "next_action": "",
         "assignee": _s(t.get("assigned_to")),
         "sn_state": _s(t.get("state")),      # New, In Progress, On Hold, Resolved...
+        "opened_at": opened.isoformat() if opened else "",
         "state": "open",
         "root_cause": _s(t.get(_rca_field())) if resolved else "",
         "fix": _s(t.get(_fix_field())) if resolved else "",
@@ -215,6 +247,29 @@ def to_row(t):
 
 def pull_incidents(start=None, end=None):
     return [to_row(t) for t in fetch_incidents(start, end) if _s(t.get("number"))]
+
+
+def lookup_incidents(numbers):
+    """Current state of specific incidents, whatever their group or state, as {number: row}.
+    Used for rows already in a handover that the group queries no longer return.
+    None means nothing was checked (nothing to check, or sample-ticket mode)."""
+    numbers = sorted({n for n in numbers if re.fullmatch(r"INC\d{5,10}", n)})
+    if os.environ.get("SN_MOCK") == "1" or not numbers:
+        return None
+    url, auth = _cfg()
+    fields = ",".join(_fields() + ["assignment_group"])
+    found = {}
+    for i in range(0, len(numbers), 100):
+        query = "numberIN" + ",".join(numbers[i:i + 100])
+        for t in _query(f"{url}/api/now/table/incident", auth, query, fields):
+            row = to_row(t)
+            row["group"] = _s(t.get("assignment_group"))
+            found[row["incident"]] = row
+    return found
+
+
+def group_name():
+    return _group()
 
 
 # ---------- writing the new owner back ----------
@@ -230,17 +285,10 @@ def assign(owners, note):
     group = _group()
     updated, skipped = [], {}
 
-    def first(table, query, fields):
-        found = _get(f"{url}/api/now/table/{table}", auth, {
-            "sysparm_query": query, "sysparm_fields": fields,
-            "sysparm_exclude_reference_link": "true", "sysparm_limit": 2}).json()["result"]
-        return found[0] if len(found) == 1 else None
-
     # names are compared ignoring case and stray spaces ("Karthik " in ServiceNow is "Karthik" in the app)
     try:
         found = _query(f"{url}/api/now/table/sys_user_grmember", auth,
-                       f"group.name={group}^user.active=true", "user,user.name",
-                       display="false")
+                       f"group.name={group}^user.active=true", "user,user.name", display="false")
         members = {m["user.name"].strip().lower(): m["user"] for m in found}
     except (requests.RequestException, KeyError, TypeError, AttributeError):
         log.warning("Could not read the members of group %r from ServiceNow", group)
@@ -248,21 +296,23 @@ def assign(owners, note):
 
     for number, name in owners.items():
         try:
-            if "^" in number:                      # ^ would change the meaning of the query
-                skipped[number] = "unsupported character in number"
+            if not re.fullmatch(r"INC\d{5,10}", number):     # anything else could change the query
+                skipped[number] = "not an incident number"
                 continue
             member = members.get(name.strip().lower())
             if not member:
                 skipped[number] = f"{name} is not a member of {group} in ServiceNow"
                 continue
-            ticket = first("incident", f"number={number}^assignment_group.name={group}^active=true",
-                           "sys_id,assigned_to")
-            if not ticket:
+            tickets = _get(f"{url}/api/now/table/incident", auth, {
+                "sysparm_query": f"number={number}^assignment_group.name={group}^active=true",
+                "sysparm_fields": "sys_id,assigned_to",
+                "sysparm_exclude_reference_link": "true", "sysparm_limit": 2}).json()["result"]
+            if len(tickets) != 1:
                 skipped[number] = f"not an active incident of {group}"
                 continue
-            if ticket.get("assigned_to") == member:
+            if tickets[0].get("assigned_to") == member:
                 continue                           # already theirs, no note needed
-            r = requests.patch(f"{url}/api/now/table/incident/{ticket['sys_id']}", auth=auth, timeout=TIMEOUT,
+            r = requests.patch(f"{url}/api/now/table/incident/{tickets[0]['sys_id']}", auth=auth, timeout=TIMEOUT,
                                headers={"Accept": "application/json"},
                                json={"assigned_to": member, "work_notes": note})
             r.raise_for_status()
