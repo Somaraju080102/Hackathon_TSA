@@ -1,3 +1,5 @@
+import base64
+import binascii
 import os
 import re
 import secrets
@@ -8,21 +10,23 @@ from pathlib import Path
 from typing import Literal
 
 import requests
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, field_validator, model_validator
 from dotenv import load_dotenv
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-# Load the project's .env before the app imports: app.confluence reads its settings on import.
-# Variables already set (e.g. Codespaces secrets) win over .env.
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+# Before the app imports: app.confluence reads its settings on import.
+# Variables already set (Codespaces secrets, the shell) win over .env.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", encoding="utf-8-sig")
 
-from app import draft as drafts
-from app import insights
-from app.confluence import (SHIFTS, Conflict, get_shift, save_shift,
-                            search_handovers, search_incidents, get_handover)
-from app.servicenow import ServiceNowError, live as live_tickets, pull_incidents, writeback_enabled
-from app.sync import run_sync
+from app import draft as drafts  # noqa: E402
+from app import insights  # noqa: E402
+from app import teams  # noqa: E402
+from app.confluence import (SHIFTS, Conflict, NoAccess, NotFound, Stale, get_shift, save_shift,  # noqa: E402
+                            shift_version, search_handovers, search_incidents, get_handover)
+from app.servicenow import ServiceNowError, live as live_tickets, public_url, pull_incidents, writeback_enabled  # noqa: E402
+from app.sync import current_shift, run_sync  # noqa: E402
+
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -36,6 +40,34 @@ async def lifespan(_app):
 
 app = FastAPI(title="Handover App", lifespan=lifespan)
 STATIC = Path(__file__).parent / "static"
+LOCAL = ("127.0.0.1", "::1")
+
+
+def _password_ok(header, password):
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        given = base64.b64decode(token, validate=True).decode().partition(":")[2]
+    except (binascii.Error, UnicodeDecodeError):
+        return False
+    return secrets.compare_digest(given.encode(), password.encode())
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    """With APP_PASSWORD set, the browser asks for it (any user name). Without it, only this
+    computer may use the app. POST /sync/{day}/{shift} has its own API key and is left to that."""
+    path = request.url.path
+    own_key = request.method == "POST" and re.fullmatch(r"/sync/[^/]+/[^/]+", path)
+    if path != "/health" and not own_key:
+        password = os.environ.get("APP_PASSWORD", "")
+        if password:
+            if not _password_ok(request.headers.get("authorization", ""), password):
+                return PlainTextResponse("Password required", 401, {"WWW-Authenticate": 'Basic realm="Handover"'})
+        elif request.client is None or request.client.host not in LOCAL:
+            return PlainTextResponse("Set APP_PASSWORD to use the app from another computer", 403)
+    return await call_next(request)
 
 
 class Row(BaseModel):
@@ -46,8 +78,11 @@ class Row(BaseModel):
     next_action: str = ""
     assignee: str = ""
     previous_assignee: str = ""  # who had it before the handover
+    sn_assignee: str = ""       # who ServiceNow said had it at the last pull, set by sync
     sn_state: str = ""          # state in ServiceNow (New, In Progress, On Hold...), set by sync
-    state: Literal["open", "resolved"] = "open"
+    opened_at: str = ""         # when ServiceNow opened it, set by sync
+    update: str = ""            # what happened this shift, typed by people; sync never touches it
+    state:Literal["open", "resolved"] = "open"
     root_cause: str = ""
     fix: str = ""
 
@@ -71,6 +106,7 @@ class Row(BaseModel):
 
 class ShiftIn(BaseModel):
     rows: list[Row]
+    version: str                # from GET /shift, so a save cannot silently replace someone else's
 
     @model_validator(mode="after")
     def no_duplicates(self):
@@ -80,10 +116,32 @@ class ShiftIn(BaseModel):
         return self
 
 
+class DraftRow(BaseModel):
+    """A row of a draft: the fields of Row, not checked until the handover is completed."""
+    priority: Literal["P1", "P2", "P3", "P4"] = "P3"
+    incident: str = ""
+    ci: str = ""
+    status: str = ""
+    next_action: str = ""
+    assignee: str = ""
+    previous_assignee: str = ""
+    sn_assignee: str = ""
+    sn_state: str = ""
+    opened_at: str = ""
+    update: str = ""
+    state: Literal["open", "resolved"] = "open"
+    root_cause: str = ""
+    fix: str = ""
+
+
 class DraftIn(BaseModel):
-    """Work in progress, so rows are not validated until the handover is completed."""
-    rows: list[dict] | None = None
+    rows: list[DraftRow] | None = None
     team: list[str] | None = None
+    version: str | None = None      # of the draft on screen; None when there is none yet
+
+
+def _dicts(rows):
+    return None if rows is None else [r.model_dump() for r in rows]
 
 
 class BriefTicket(BaseModel):
@@ -117,6 +175,12 @@ def _sn_errors(fn, *a, **kw):
         raise HTTPException(503, str(e))
     except Conflict:
         raise HTTPException(409, "Someone else saved at the same time, try again")
+    except Stale as e:
+        raise HTTPException(409, str(e))
+    except NotFound:
+        raise HTTPException(404, "No handover page with that id")
+    except NoAccess as e:
+        raise HTTPException(502, str(e))
     except ValueError as e:
         raise HTTPException(422, str(e))
     except requests.HTTPError as e:
@@ -149,6 +213,18 @@ def index():
     return FileResponse(STATIC / "index.html")
 
 
+@app.get("/now")
+def now():
+    """The shift running now, by SHIFT_TZ and SHIFT_HOURS."""
+    day, shift = _sn_errors(current_shift)
+    return {"day": day.isoformat(), "shift": shift}
+
+
+@app.get("/config")
+def config():
+    return {"sn_url": public_url()}
+
+
 @app.get("/shift/{day}/{shift}")
 def read_shift(day: str, shift: str):
     return _sn_errors(get_shift, _day(day), _shift(shift))
@@ -157,7 +233,6 @@ def read_shift(day: str, shift: str):
 @app.get("/pull")
 def pull():
     """Active ServiceNow incidents only (kept for compatibility; the UI now uses /sync?dry_run=true)."""
-    print("I am pulling")
     return _sn_errors(pull_incidents)
 
 
@@ -179,9 +254,10 @@ def sync(day: str, shift: str, dry_run: bool = False):
 
 @app.put("/shift/{day}/{shift}")
 def write_shift(day: str, shift: str, body: ShiftIn):
-    _sn_errors(save_shift, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
+    saved, _url = _sn_errors(save_shift, _day(day), _shift(shift), [r.model_dump() for r in body.rows],
+                             body.version)
     insights.clear_cache()
-    return {"ok": True}
+    return {"ok": True, "version": shift_version(saved)}
 
 
 @app.get("/drafts")
@@ -191,25 +267,26 @@ def list_drafts():
 
 @app.get("/draft/{day}/{shift}")
 def read_draft(day: str, shift: str):
-    data = drafts.load(_day(day), _shift(shift))
-    return {"draft": data and {**data, "writeback": writeback_enabled()}}
+    return {"draft": drafts.public(drafts.load(_day(day), _shift(shift)))}
 
 
 @app.post("/draft/{day}/{shift}/pull")
 def pull_draft(day: str, shift: str, body: DraftIn = DraftIn()):
     """Pull ServiceNow into the draft. Nothing is written to Confluence."""
-    return _sn_errors(drafts.pull, _day(day), _shift(shift), body.rows, body.team)
+    return _sn_errors(drafts.pull, _day(day), _shift(shift), _dicts(body.rows), body.team, body.version)
 
 
 @app.put("/draft/{day}/{shift}")
 def write_draft(day: str, shift: str, body: DraftIn):
-    return drafts.save(_day(day), _shift(shift), body.rows or [], body.team or [])
+    data = _sn_errors(drafts.save, _day(day), _shift(shift), _dicts(body.rows) or [], body.team or [], body.version)
+    return {"ok": True, "version": drafts.version(data), "writeback": writeback_enabled()}
 
 
 @app.post("/draft/{day}/{shift}/assign")
 def assign_draft(day: str, shift: str, body: DraftIn):
     """Owners changed: save the draft and update ServiceNow straight away (if SN_WRITEBACK=1)."""
-    return drafts.assign(_day(day), _shift(shift), body.rows or [], body.team or [])
+    return _sn_errors(drafts.assign, _day(day), _shift(shift), _dicts(body.rows) or [], body.team or [],
+                      body.version)
 
 
 @app.delete("/draft/{day}/{shift}")
@@ -221,7 +298,7 @@ def delete_draft(day: str, shift: str):
 @app.post("/draft/{day}/{shift}/complete")
 def complete_draft(day: str, shift: str, body: ShiftIn):
     """"Handover complete": validate and publish to Confluence."""
-    result = _sn_errors(drafts.complete, _day(day), _shift(shift), [r.model_dump() for r in body.rows])
+    result = _sn_errors(drafts.complete, _day(day), _shift(shift), [r.model_dump() for r in body.rows], body.version)
     insights.clear_cache()
     return result
 
@@ -257,6 +334,25 @@ def history_insights(incident: str = "", ci: str = "", text: str = "",
                      scope: Literal["auto", "ci", "similar"] = "auto"):
     """How incidents on this CI, or with a similar description, were solved before."""
     return _sn_errors(insights.build, incident, ci, text, days, scope)
+
+
+class TicketRef(BaseModel):
+    incident: str = Field("", max_length=40)
+    ci: str = Field("", max_length=300)
+    status: str = Field("", max_length=4000)
+
+
+class PastFixIn(BaseModel):
+    tickets: list[TicketRef] = Field(max_length=300)
+
+
+@app.post("/pastfix")
+def past_fix(body: PastFixIn):
+    """Teams threads about these tickets, or tickets like them. Reads only."""
+    try:
+        return teams.search([t.model_dump() for t in body.tickets])
+    except teams.TeamsError as e:
+        raise HTTPException(502, str(e))
 
 
 @app.post("/briefing")
