@@ -31,6 +31,14 @@ Open http://localhost:8000. If you change `.env`, restart the server from a new 
 open the Confluence page, then resolve a ticket in ServiceNow and watch it close in the app.
 
 ## What it does
+- **New tickets assign themselves:** while the app runs, an unassigned open ticket is given to someone on the current shift in ServiceNow (needs `SN_WRITEBACK=1`, `AUTO_ASSIGN=0` turns it off) and appears on screen without pulling.
+- **Next action fills itself:** from the latest work note in ServiceNow. Text typed by a person is never overwritten.
+- **Resolved closes itself:** a ticket resolved in ServiceNow is written to Confluence under the shift it was resolved in and leaves the screen (checked every minute while the app runs, `AUTO_CLOSE=0` turns it off).
+- **P3/P4 out of the way:** the app lists P1/P2 only. P3/P4 are assigned to the next shift automatically and summed up in one line (**Show P3/P4** lists them).
+- **Clean Confluence page:** only P1/P2 are listed (`CONF_PRIORITIES`). The others are still assigned, stored with the page and carried to the next shift; the page shows how many and who has them.
+- **One problem, many tickets:** when 3 or more open tickets look alike, the app suggests grouping them (tickets linked by *Parent incident* in ServiceNow group by themselves). One owner, one line on the page.
+- **Handover window:** the first hour of each shift (06:30, 14:30, 22:30) shows the time left.
+- **Progress tracking:** each open ticket shows if the team is working on it (work note in the last 30 minutes) or has had no update. Past fixes are pushed only when nobody is actively on it. The latest work note is written to the page at handover.
 - **Automated sync:** `POST /sync/{day}/{shift}` pulls the shift's incidents from ServiceNow, merges
   them into the shift and saves to the day's Confluence page in one call. It needs an `X-API-Key` header.
 - **Pull button in the app:** "Pull from ServiceNow" uses the same merge rules as a preview,

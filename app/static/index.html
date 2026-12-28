@@ -100,6 +100,20 @@
     .why { font-size: 12px; color: #974f0c; font-weight: 600; }
     .hint { margin-top: 4px; font-size: 12px; background: #eae6ff; color: #403294; border-radius: 4px;
             padding: 4px 8px; cursor: pointer; }
+    #window:not(:empty) { border-radius: 4px; padding: 8px 12px; margin-bottom: 12px; font-weight: 600;
+                          background: #e3fcef; color: #006644; }
+    #window.late:not(:empty) { background: #ffebe6; color: #bf2600; }
+    #storms .storm { display: flex; gap: 12px; align-items: center; background: #fff0e6; border: 1px solid #ffbd99;
+                     border-radius: 6px; padding: 10px 14px; margin-bottom: 8px; }
+    #storms .storm div { flex: 1; }
+    .track { font-size: 12px; font-weight: 600; margin-top: 4px; }
+    .track.stuck { color: #de350b; } .track.working { color: #006644; } .track.new { color: #0747a6; }
+    .group { font-size: 12px; margin-top: 4px; }
+    .group a { color: var(--blue); cursor: pointer; }
+    #low:not(:empty) { border: 1px dashed #c1c7d0; border-radius: 6px; padding: 8px 14px; margin-bottom: 12px;
+                       color: var(--muted); display: flex; gap: 12px; align-items: center; }
+    #low span { flex: 1; }
+    tr.child td { background: #fafbfc; }
     .hist .fix.best { border: 2px solid #36b37e; background: #f3fdf8; }
     .best-label { color: #006644; font-size: 12px; font-weight: 700; text-transform: uppercase; }
   </style>
@@ -129,6 +143,8 @@
         <button class="primary draft-only" onclick="completeHandover()">Handover complete</button>
       </div>
 
+      <div id="window" role="status"></div>
+      <div id="people" class="muted saved-only" style="margin-bottom:8px"></div>
       <div id="note"></div>
       <div id="msg" role="status"></div>
       <div id="arrived" role="status"></div>
@@ -149,6 +165,8 @@
       </div>
       <div id="checks" class="draft-only"></div>
       <div id="start"></div>
+      <div id="storms"></div>
+      <div id="low"></div>
 
       <div class="wrap">
         <table>
@@ -246,6 +264,21 @@ function currentShift() {
   return {day: d.toLocaleDateString("en-CA"), shift};     // local date as YYYY-MM-DD
 }
 
+// The first hour of every shift is the handover. Keep in step with SHIFT_HOURS on the server
+const STARTS = {Morning: 390, Afternoon: 870, Night: 1350}, HANDOVER_MINUTES = 60;
+const clock = m => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+function showWindow() {
+  const d = new Date(), shift = guessShift(), start = STARTS[shift];
+  const since = (d.getHours() * 60 + d.getMinutes() - start + 1440) % 1440;
+  const span = `${clock(start)} to ${clock(start + HANDOVER_MINUTES)}`;
+  const late = since >= HANDOVER_MINUTES && !!draft && current.shift === shift && current.day === currentShift().day;
+  $("window").className = late ? "late" : "";
+  $("window").textContent = since < HANDOVER_MINUTES
+    ? `${shift} handover window ${span}: ${HANDOVER_MINUTES - since} min left to assign and share knowledge.`
+    : late ? `The ${shift} handover window (${span}) is over and this handover is not completed yet.` : "";
+}
+
 const apiPath = () => `${$("day").value}/${$("shift").value}`;
 
 function fmtDate(iso) {
@@ -282,6 +315,9 @@ async function load() {
   }
   rows = fill(data.rows);
   carried = !d.draft && !!data.carried;
+  // tickets ServiceNow closed are on the Confluence page already, no need to list them again
+  if (!d.draft) rows = rows.filter(r => !(r.state === "resolved" && CLOSED.includes((r.sn_state || "").toLowerCase())));
+  showPeople();
   hist = null;
   current = {day: $("day").value, shift: $("shift").value};
   clearDirty();
@@ -293,6 +329,7 @@ async function load() {
   live = {}; newOnes = []; showArrived();
   $("liveAt").textContent = "";
   checkLive();
+  publishResolved();
 }
 
 // ---------- live from ServiceNow ----------
@@ -347,6 +384,15 @@ function applyLive() {
     const num = r.incident.trim().toUpperCase(), t = live[num];
     if (!t) return;
     const wasClosed = closedInSnow(r);
+    // the latest work note is the next action, unless a person typed their own
+    const note = t.note ? t.note.text.replace(/\s+/g, " ").trim() : "";
+    if (note && isOpen(r) && [undefined, "", r.noted].includes((r.next_action || "").trim()) && r.next_action !== note) {
+      r.next_action = r.noted = note; changed = true;
+    }
+    // owner given in ServiceNow (automatically for new tickets) shows up here
+    if (isOpen(r) && isNobody(r) && t.assignee && (!draft || team.includes(t.assignee.trim()))) {
+      r.assignee = t.assignee.trim(); changed = true;
+    }
     if (r.sn_state !== t.sn_state) { r.sn_state = t.sn_state; changed = true; }
     if (before[num] && before[num].priority !== t.priority && r.priority !== t.priority) {
       news.push(`${num} changed from ${r.priority} to ${t.priority}.`);
@@ -372,38 +418,91 @@ function applyLive() {
   if (news.length) setMsg(news.join(" "), "ok");
   // a draft picks these up again when it is opened; a saved shift needs Save to reach Confluence
   if (changed && !draft) markDirty();
+  addArrived();
   showArrived();
   render();
-  // Resolved or reopened in ServiceNow is saved straight away, unless someone has unsaved edits
-  // or a root cause or fix is still missing.
-  if (closedOrReopened && !draft && !carried && !wasDirty &&
-      rows.every(r => isOpen(r) || ((r.root_cause || "").trim() && (r.fix || "").trim()))) {
-    save().then(ok => { if (ok) setMsg(`${news.join(" ")} Saved to Confluence.`, "ok"); });
+  if (!draft && !wasDirty) clearDirty();       // nothing here for a person to save
+  publishResolved();
+}
+
+let publishing = false;
+// Resolved in ServiceNow: the server writes it to the shift it was resolved in, then it leaves the screen.
+async function publishResolved() {
+  const nums = rows.filter(r => !isOpen(r) && closedInSnow(r)).map(num).filter(Boolean);
+  if (publishing || !nums.length || !isLive()) return;
+  publishing = true;
+  const asked = rows;
+  const {ok, data} = await send("/resolved", "POST", {numbers: nums});
+  publishing = false;
+  if (!ok || asked !== rows || !data.published.length) return;
+  rows = rows.filter(r => isOpen(r) || !data.published.includes(num(r)));
+  if (draft) await fetch(`/draft/${apiPath()}`, {method: "PUT", headers: {"Content-Type": "application/json"},
+                                                 body: JSON.stringify({rows, team})});
+  render();
+  setMsg(`Resolved in ServiceNow and saved to Confluence: ${data.published.join(", ")}.`, "ok");
+}
+
+async function showPeople() {
+  $("people").textContent = "";
+  const shift = $("shift").value;
+  const r = await fetch(`/roster/${shift}`);
+  if (!r.ok || shift !== $("shift").value) return;
+  const {team: names} = await r.json();
+  if (names.length) $("people").textContent = `${shift} shift people: ${names.join(", ")}`;
+}
+
+// New tickets join the list by themselves, nobody has to click Pull.
+let autoPulled = "";
+function addArrived() {
+  if (!newOnes.length) return;
+  if (draft) {       // a pull keeps what is typed and assigns the new ones
+    const key = newOnes.map(n => n.incident).join();
+    if (key !== autoPulled) { autoPulled = key; setTimeout(pull, 0); }
+    return;
   }
+  newOnes.forEach(n => rows.push({priority: n.priority, incident: n.incident, ci: n.ci || "(no CI in ServiceNow)",
+    status: n.status, next_action: "", assignee: n.assignee || NOBODY, sn_state: n.sn_state,
+    state: "open", root_cause: "", fix: ""}));
+  const urgent = newOnes.filter(n => n.priority <= "P2").map(n => n.incident);
+  if (urgent.length) setMsg(`New from ServiceNow: ${urgent.join(", ")}.`, "ok");
+  newOnes = [];
 }
 
 function showArrived() {
-  $("arrived").textContent = newOnes.length
-    ? `${newOnes.length} open in ServiceNow but not in this list: ` +
-      newOnes.slice(0, 5).map(n => `${n.priority} ${n.incident} ${n.status}`).join("; ") +
-      (newOnes.length > 5 ? "; ..." : "") + '. Click "Pull from ServiceNow" to add.'
+  const urgent = newOnes.filter(n => n.priority <= "P2");
+  $("arrived").textContent = urgent.length
+    ? `${urgent.length} new P1/P2 in ServiceNow: ` +
+      urgent.slice(0, 5).map(n => `${n.priority} ${n.incident} ${n.status}`).join("; ") +
+      (urgent.length > 5 ? "; ..." : "") + ". Adding them..."
     : "";
 }
 
 const minsSince = iso => Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000));
 
-// Urgent and nobody wrote a work note for a day (or ever, if it is older than that)
-function isStuck(r) {
+const STUCK_MINUTES = 30;   // open this long without an update needs attention
+
+// Is someone working on it? "working", "new", "stuck", or null when ServiceNow has not answered
+function progress(r) {
   const t = live[r.incident.trim().toUpperCase()];
-  if (!t || !isOpen(r) || r.priority > "P2") return false;
-  const last = (t.note && t.note.at) || t.opened_at;
-  return !!last && minsSince(last) >= 1440;
+  if (!t || !isOpen(r)) return null;
+  const noted = t.note && t.note.at ? minsSince(t.note.at) : null;
+  if (noted !== null && noted < STUCK_MINUTES)
+    return {state: "working", text: `Team is working on it, update ${fmtMins(noted)} ago by ${t.note.by}`};
+  if (!t.opened_at) return null;
+  const age = minsSince(t.opened_at);
+  if (age < STUCK_MINUTES) return {state: "new", text: `New, opened ${fmtMins(age)} ago`};
+  return {state: "stuck", text: noted === null ? `No update since it was opened ${fmtMins(age)} ago`
+                                              : `No update for ${fmtMins(noted)}`};
 }
+
+const isStuck = r => r.priority <= "P2" && (progress(r) || {}).state === "stuck";
 
 function liveInfo(r) {
   const t = live[r.incident.trim().toUpperCase()];
   if (!t || !isOpen(r)) return "";
   const box = el("div", {className: "live"});
+  const p = progress(r);
+  if (p) box.append(el("div", {className: "track " + p.state, textContent: p.text}));
   if (t.opened_at) box.append(`Open for ${fmtMins(minsSince(t.opened_at))}. `);
   if (t.note) box.append(`Last note${t.note.at ? " " + fmtMins(minsSince(t.note.at)) + " ago" : ""} by ${t.note.by}: ${t.note.text}`);
   else box.append(el("span", {className: isStuck(r) ? "stuck" : "", textContent: "No work notes yet."}));
@@ -435,12 +534,115 @@ function addPeople() {
   if (!names.length) return;
   names.forEach(n => { if (!team.some(t => t.toLowerCase() === n.toLowerCase())) team.push(n); });
   $("person").value = "";
+  const assigned = assignLow();
   markDirty();
   render();
+  if (assigned) pushOwners();
 }
 
 const isOpen = r => r.state !== "resolved";
+
+// ---------- P3/P4 stay out of the way ----------
+// They are handed to the next shift automatically and are not listed unless asked for.
+let showLow = false;
+const typedHere = new Set();   // rows added by hand stay visible
+const isLow = r => r.priority > "P2" && !typedHere.has(r) && !relatedTo(r).some(k => k.priority <= "P2");
+// something only a person can fix, so a low ticket must still be seen
+const needsPerson = r => !r.status.trim() || (!isOpen(r) && !((r.root_cause || "").trim() && (r.fix || "").trim()));
+const listed = r => showLow || !isLow(r) || needsPerson(r);
+
+function assignLow() {
+  if (!draft || !team.length) return false;
+  const load = Object.fromEntries(team.map(n => [n, 0]));
+  rows.filter(r => isOpen(r) && !mainOf(r)).forEach(r => { if (r.assignee in load) load[r.assignee] += WEIGHT[r.priority]; });
+  const todo = rows.filter(r => isOpen(r) && isNobody(r) && !mainOf(r) && isLow(r));
+  todo.forEach(r => {
+    const before = (r.previous_assignee || "").toLowerCase();
+    const who = team.find(n => n.toLowerCase() === before) || team.reduce((best, n) => load[n] < load[best] ? n : best);
+    r.assignee = who;
+    load[who] += WEIGHT[r.priority];
+  });
+  followMain();
+  return todo.length > 0;
+}
+
+function renderLow() {
+  const low = rows.filter(r => isOpen(r) && isLow(r));
+  const box = $("low");
+  box.replaceChildren();
+  if (!low.length) return;
+  const owners = {};
+  low.forEach(r => { const who = isNobody(r) ? "not assigned yet" : r.assignee; owners[who] = (owners[who] || 0) + 1; });
+  box.append(el("span", {textContent: `${low.length} P3/P4 ticket(s) handed over without listing them: ` +
+      Object.entries(owners).map(([n, c]) => `${n} ${c}`).join(", ")}),
+    el("button", {textContent: showLow ? "Hide P3/P4" : "Show P3/P4", onclick: () => { showLow = !showLow; render(); }}));
+}
+
+// ---------- one problem, many tickets (a router goes down) ----------
+const expanded = new Set();
+const num = r => r.incident.trim().toUpperCase();
+// an open ticket never folds under a resolved one: it still needs its own line and owner
+const mainOf = r => r.parent
+  ? rows.find(m => m !== r && !m.parent && num(m) === r.parent && (isOpen(m) || !isOpen(r))) : null;
+const relatedTo = r => r.parent ? [] : rows.filter(x => x !== r && mainOf(x) === r);
+const words = text => new Set((text.toLowerCase().match(/[a-z0-9]{3,}/g) || []));
+
+function alike(a, b) {
+  const ci = x => x.ci.startsWith("(no CI") ? "" : x.ci.trim().toLowerCase();
+  if (ci(a) && ci(a) === ci(b)) return true;
+  const x = words(a.status), y = words(b.status);
+  const same = [...x].filter(w => y.has(w)).length;
+  return same >= 3 && same / (x.size + y.size - same) >= 0.5;
+}
+
+// Three or more open tickets that look like one problem. Only a suggestion: a person confirms it.
+function storms() {
+  let left = rows.filter(r => isOpen(r) && !r.parent && r.incident.trim() && (showLow || !isLow(r)));
+  const out = [];
+  while (left.length) {
+    const first = left[0], group = left.filter(r => r === first || alike(first, r));
+    left = left.filter(r => !group.includes(r));
+    if (group.length >= 3 || (group.length > 1 && relatedTo(first).length))
+      out.push(group.sort((a, b) => relatedTo(b).length - relatedTo(a).length || a.priority.localeCompare(b.priority)
+                                    || num(a).localeCompare(num(b))));
+  }
+  return out;
+}
+
+function groupUnder([main, ...others]) {
+  others.forEach(r => [r, ...relatedTo(r)].forEach(x => { x.parent = num(main); x.assignee = main.assignee; }));
+  markDirty();
+  render();
+  pushOwners();
+  setMsg(`${others.length} ticket(s) grouped under ${num(main)}. One owner, one line in Confluence.`, "ok");
+}
+
+function renderStorms() {
+  $("storms").replaceChildren(...storms().map(g => el("div", {className: "storm"},
+    el("div", {}, el("strong", {textContent: `${g.length} tickets look like one problem: `}),
+      `${g[0].status} (${g.map(num).join(", ")})`),
+    el("button", {textContent: `Group under ${num(g[0])}`, onclick: () => groupUnder(g)}))));
+}
+
+function groupLine(r) {
+  const main = mainOf(r), kids = relatedTo(r);
+  if (main) return el("div", {className: "group"}, `Part of ${r.parent} \u00b7 `,
+    el("a", {textContent: "Ungroup", onclick: () => { r.parent = ""; markDirty(); render(); }}));
+  if (!kids.length) return "";
+  const open = expanded.has(num(r));
+  return el("div", {className: "group"}, el("strong", {textContent: `+${kids.length} related ticket(s) `}),
+    el("a", {textContent: open ? "Hide" : "Show", onclick: () => { open ? expanded.delete(num(r)) : expanded.add(num(r)); render(); }}));
+}
+
+// main tickets in order, each followed by its related ones when expanded
+function visibleRows() {
+  return rows.flatMap(r => mainOf(r) || !listed(r) ? [] : [r, ...(expanded.has(num(r)) ? relatedTo(r) : [])]);
+}
 const isNobody = r => !r.assignee.trim() || r.assignee === NOBODY;
+
+function followMain() {
+  rows.forEach(r => { const m = isOpen(r) && mainOf(r); if (m) r.assignee = m.assignee; });
+}
 
 // Someone on leave: their open tickets move to the others straight away.
 function removePerson(name) {
@@ -458,6 +660,7 @@ function assignSelected() {
   const who = $("bulk").value;
   if (!who || !picked.size) { setMsg("Tick some tickets and choose a person first.", "err"); return; }
   picked.forEach(r => r.assignee = who);
+  followMain();
   setMsg(`Assigned ${picked.size} ticket(s) to ${who}.`, "ok");
   picked.clear();
   markDirty();
@@ -467,7 +670,7 @@ function assignSelected() {
 
 function selectAll(on) {
   picked.clear();
-  if (on) rows.filter(isOpen).forEach(r => picked.add(r));
+  if (on) visibleRows().filter(isOpen).forEach(r => picked.add(r));
   render();
 }
 
@@ -476,8 +679,8 @@ function selectAll(on) {
 function autoAssign() {
   if (!team.length) { setMsg("Add the next shift people first.", "err"); return; }
   const load = Object.fromEntries(team.map(n => [n, 0]));
-  rows.filter(isOpen).forEach(r => { if (r.assignee in load) load[r.assignee] += WEIGHT[r.priority]; });
-  const todo = rows.filter(r => isOpen(r) && isNobody(r)).sort((a, b) => a.priority.localeCompare(b.priority));
+  rows.filter(r => isOpen(r) && !mainOf(r)).forEach(r => { if (r.assignee in load) load[r.assignee] += WEIGHT[r.priority]; });
+  const todo = rows.filter(r => isOpen(r) && isNobody(r) && !mainOf(r)).sort((a, b) => a.priority.localeCompare(b.priority));
   todo.forEach(r => {
     const before = (r.previous_assignee || "").toLowerCase();
     const who = team.find(n => n.toLowerCase() === before)
@@ -485,6 +688,7 @@ function autoAssign() {
     r.assignee = who;
     load[who] += WEIGHT[r.priority];
   });
+  followMain();
   setMsg(todo.length ? `Auto-assigned ${todo.length} ticket(s). Check them before completing.` : "Nothing left to assign.", "ok");
   if (todo.length) { markDirty(); render(); pushOwners(); }
 }
@@ -499,14 +703,16 @@ function readiness() {
     ["block", "Resolved without root cause and fix",
       list(r => !isOpen(r) && !((r.root_cause || "").trim() && (r.fix || "").trim()))],
     ["warn", "P1/P2 without a next action", list(r => isOpen(r) && r.priority <= "P2" && !r.next_action.trim())],
-    ["warn", "P1/P2 with no work note for over a day", list(isStuck)],
+    ["warn", "P1/P2 with no update for 30 minutes", list(isStuck)],
     ["warn", "Canceled in ServiceNow, delete the row if it is not needed",
       list(r => isOpen(r) && ["canceled", "cancelled"].includes((r.sn_state || "").toLowerCase()))],
     ["warn", "Moved to another group in ServiceNow",
       list(r => isOpen(r) && (live[r.incident.trim().toUpperCase()] || {}).moved_to)],
     ["warn", "No configuration item in ServiceNow", list(r => r.ci.startsWith("(no CI"))],
   ];
-  return checks.filter(c => c[2].length);
+  const hidden = new Set(rows.filter(r => !listed(r)).map(r => r.incident));
+  return checks.map(([kind, label, ids]) => [kind, label, kind === "warn" ? ids.filter(i => !hidden.has(i)) : ids])
+    .filter(c => c[2].length);
 }
 
 function renderDraft() {
@@ -523,7 +729,7 @@ function renderDraft() {
   const bulk = $("bulk"), chosen = bulk.value;
   bulk.replaceChildren(el("option", {value: "", textContent: team.length ? "Choose person" : "Add people first"}));
   team.forEach(n => bulk.append(el("option", {value: n, textContent: n, selected: n === chosen})));
-  $("all").checked = picked.size > 0 && rows.filter(isOpen).every(r => picked.has(r));
+  $("all").checked = picked.size > 0 && visibleRows().filter(isOpen).every(r => picked.has(r));
   renderChecks();
 }
 
@@ -538,7 +744,8 @@ function renderChecks() {
 }
 
 function ownerSelect(r, tr) {
-  const sel = el("select", {className: "owner", onchange: e => { r.assignee = e.target.value; markDirty(); render(); pushOwners(); }});
+  const sel = el("select", {className: "owner", onchange: e => {
+    r.assignee = e.target.value; followMain(); markDirty(); render(); pushOwners(); }});
   const names = [NOBODY, ...team];
   if (r.assignee && !names.includes(r.assignee)) names.push(r.assignee);
   names.forEach(n => sel.append(el("option", {value: n, textContent: n === NOBODY ? "Unassigned" : n,
@@ -564,6 +771,7 @@ async function discardDraft() {
 }
 
 async function completeHandover() {
+  if (assignLow()) { markDirty(); render(); }
   const found = readiness();
   const blocked = found.filter(c => c[0] === "block");
   if (blocked.length) { setMsg("Fix the items marked \u2717 first.", "err"); return; }
@@ -604,15 +812,15 @@ function showError(data, status) {
 }
 
 function addRow() {
-  rows.push({priority: "P3", incident: "", ci: "", status: "", next_action: "",
-             assignee: draft ? NOBODY : "", state: "open", root_cause: "", fix: ""});
+  typedHere.add(rows[rows.push({priority: "P2", incident: "", ci: "", status: "", next_action: "",
+             assignee: draft ? NOBODY : "", state: "open", root_cause: "", fix: ""}) - 1]);
   markDirty();
   render();
 }
 
 function copySummary() {
-  const open = rows.filter(r => r.state !== "resolved");
-  const done = rows.filter(r => !isOpen(r));
+  const open = rows.filter(r => isOpen(r) && !isLow(r));
+  const done = rows.filter(r => !isOpen(r) && !isLow(r));
   const lines = [`Handover ${fmtDate($("day").value)} ${$("shift").value}: ${open.length} open, ${done.length} resolved`];
   if (open.length) lines.push("", "OPEN");
   [...open].sort((a, b) => a.priority.localeCompare(b.priority)).forEach(r => {
@@ -624,6 +832,8 @@ function copySummary() {
   });
   if (done.length) lines.push("", "RESOLVED");
   done.forEach(r => lines.push(`${r.priority} ${r.incident} ${r.status}`, `   Fix: ${r.fix || "not written"}`));
+  const low = rows.filter(r => isOpen(r) && isLow(r)).length;
+  if (low) lines.push("", `${low} P3/P4 ticket(s) also handed over, see ServiceNow.`);
   navigator.clipboard.writeText(lines.join("\n")).then(
     () => setMsg("Summary copied.", "ok"),
     () => setMsg("Could not copy, the browser blocked clipboard access.", "err"));
@@ -646,6 +856,7 @@ async function pull() {
   reportSnow(data.servicenow);
   newOnes = []; showArrived();
   checkLive();
+  publishResolved();
 }
 
 function render() {
@@ -655,8 +866,8 @@ function render() {
   const open = rows.filter(r => r.state !== "resolved").length;
   $("count").textContent = rows.length ? `${open} open, ${rows.length - open} resolved` : "";
 
-  rows.forEach((r, i) => {
-    const resolved = r.state === "resolved";
+  visibleRows().forEach(r => {
+    const i = rows.indexOf(r), resolved = r.state === "resolved";
     const tr = el("tr", {className: r.priority.toLowerCase() + (resolved ? " resolved" : "")});
 
     const pri = el("select", {onchange: e => { r.priority = e.target.value; tr.className =
@@ -708,7 +919,8 @@ function render() {
                                  textContent: resolved ? "Resolved" : (r.sn_state || "Open"),
                                  title: "State in ServiceNow"});
     tr.append(pick, el("td", {}, pri), el("td", {}, inc, el("div", {className: "sn-state"}, stateTag)), el("td", {}, ci),
-              el("td", {}, st, liveInfo(r), fixHint(r)), el("td", {}, na), owner, actions);
+              el("td", {}, st, groupLine(r), liveInfo(r), fixHint(r)), el("td", {}, na), owner, actions);
+    if (mainOf(r)) tr.classList.add("child");
     tb.append(tr);
 
     if (resolved) {
@@ -726,6 +938,9 @@ function render() {
   });
   renderDraft();
   renderStart();
+  renderStorms();
+  renderLow();
+  showWindow();
   loadBrief();
 }
 
@@ -735,7 +950,7 @@ let briefAsked = "";
 let briefLate = false;     // the answer came while someone was typing
 
 async function loadBrief() {
-  const tickets = rows.filter(r => isOpen(r) && r.incident.trim() && r.status.trim())
+  const tickets = rows.filter(r => isOpen(r) && !isLow(r) && r.incident.trim() && r.status.trim())
     .map(r => ({incident: r.incident.trim().toUpperCase(), ci: r.ci, status: r.status}));
   const key = tickets.map(t => t.incident).join();
   if (key === briefAsked) return;
@@ -757,7 +972,8 @@ function fixText(b) {
 
 function fixHint(r) {
   const b = isOpen(r) && briefOf(r);
-  if (!b) return "";
+  // while the team is actively on it, past fixes are not pushed (History is still there)
+  if (!b || (progress(r) || {}).state === "working") return "";
   return el("div", {className: "hint", title: "Show how it was solved before", onclick: () => openHistory(r),
     textContent: `Seen ${b.total}\u00d7 before \u00b7 Try: ${fixText(b)}` +
       (b.who ? ` \u00b7 Ask ${b.who}` : "") + (b.sample ? " \u00b7 includes sample data" : "")});
@@ -768,32 +984,35 @@ function urgency(r) {
   const b = briefOf(r), why = [];
   let score = WEIGHT[r.priority] * 10;
   if (r.priority <= "P2") why.push(r.priority === "P1" ? "Critical" : "High priority");
-  if (isStuck(r)) { score += 8; why.push("No work note for a day"); }
+  if (isStuck(r)) { score += 8; why.push(progress(r).text); }
+  if ((progress(r) || {}).state === "working") score -= 6;
+  const n = relatedTo(r).length;
+  if (n) { score += 6; why.push(`${n} related ticket(s)`); }
   if (isNobody(r)) { score += 5; why.push("Nobody owns it"); }
   if (b && b.total >= 3) { score += 4; why.push(`Repeating: ${b.total} similar in ${b.days} days`); }
   return {score, why};
 }
 
 function renderStart() {
-  const box = $("start"), open = rows.filter(isOpen);
+  const box = $("start"), open = rows.filter(r => isOpen(r) && !isLow(r)), top = open.filter(r => !mainOf(r));
   box.replaceChildren();
   if (!open.length) return;
   const tile = (n, label, hot) => el("div", {className: "tile" + (hot && n ? " hot" : "")}, el("b", {textContent: n}), label);
   box.append(el("div", {className: "tiles"},
-    tile(open.length, "Open tickets"),
-    tile(open.filter(r => r.priority <= "P2").length, "P1 / P2", true),
+    tile(open.length, "Open P1 / P2", true),
     tile(open.filter(isNobody).length, "Without an owner", true),
+    tile(open.filter(isStuck).length, "No update in 30 min", true),
     tile(open.filter(r => (briefOf(r) || {}).action).length, "With a known fix")));
   box.append(el("h2", {textContent: "Start here"}));
-  open.map(r => ({r, ...urgency(r)})).sort((a, b) => b.score - a.score).slice(0, 3).forEach(({r, why}) => {
+  top.map(r => ({r, ...urgency(r)})).sort((a, b) => b.score - a.score).slice(0, 3).forEach(({r, why}) => {
     const b = briefOf(r);
     box.append(el("div", {className: "focus"},
       el("span", {className: "badge " + r.priority.toLowerCase(), textContent: r.priority}),
       el("div", {},
         el("div", {}, el("strong", {textContent: r.incident + "  "}), r.status),
         el("div", {className: "why", textContent: why.join(" \u00b7 ")}),
-        el("div", {className: "muted", textContent: b
-          ? `Likely fix: ${fixText(b)}` + (b.who ? `. Ask ${b.who}.` : "")
+        el("div", {className: "muted", textContent: (progress(r) || {}).state === "working" ? progress(r).text
+          : b ? `Likely fix: ${fixText(b)}` + (b.who ? `. Ask ${b.who}.` : "")
           : "New problem, no history yet."})),
       el("button", {textContent: "History", onclick: () => openHistory(r)})));
   });
@@ -1039,6 +1258,7 @@ $("tbody").addEventListener("focusout", () => setTimeout(() => {
   if (briefLate) { briefLate = false; render(); }
 }, 200));
 setInterval(checkLive, LIVE_EVERY);
+setInterval(showWindow, 60000);
 document.addEventListener("visibilitychange", checkLive);     // coming back from the ServiceNow tab
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
 $("ask").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });

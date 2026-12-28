@@ -161,7 +161,7 @@ def fetch_incidents(start=None, end=None):
     group = _group()
     table = f"{url}/api/now/table/incident"
     fields = ",".join(["number", "priority", "state", "short_description", "cmdb_ci",
-                       "assigned_to", "resolved_at", _rca_field(), _fix_field()])
+                       "assigned_to", "resolved_at", "parent_incident", _rca_field(), _fix_field()])
     base = f"assignment_group.name={group}^active=true"
 
     open_ = _still_open(_query(table, auth, f"{base}{OPEN_FILTER}^ORDERBYpriority", fields))
@@ -184,6 +184,36 @@ def fetch_incidents(start=None, end=None):
     for t in open_ + unassigned + closed:
         found[t["number"]] = t
     return list(found.values())
+
+
+def open_tickets():
+    """Every open incident of the group, as handover rows (read only)."""
+    if os.environ.get("SN_MOCK") == "1":
+        return []
+    url, auth = _cfg()
+    found = _query(f"{url}/api/now/table/incident", auth,
+                   f"assignment_group.name={_group()}^active=true{OPEN_FILTER}^ORDERBYpriority",
+                   "number,priority,state,short_description,cmdb_ci,assigned_to,parent_incident")
+    return [to_row(t) for t in _still_open(found) if _s(t.get("number"))]
+
+
+def resolved_between(start, end):
+    """Numbers of the group's incidents resolved in this time window (read only)."""
+    if os.environ.get("SN_MOCK") == "1":
+        return []
+    url, auth = _cfg()
+    query = (f"stateIN6,7^assignment_group.name={_group()}"
+             f"^resolved_atBETWEEN{_sn_time(start)}@{_sn_time(end)}")
+    return [_s(t.get("number")) for t in _query(f"{url}/api/now/table/incident", auth, query, "number")]
+
+
+def resolved_time(t):
+    return _iso(_s(t.get("resolved_at")))
+
+
+def in_group(t):
+    group = _s(t.get("assignment_group"))
+    return not group or group.lower() == _group().lower()
 
 
 def fetch_history(since):
@@ -253,8 +283,9 @@ def live(numbers):
         known = {n.strip().upper() for n in numbers}
         found = _still_open(_query(f"{url}/api/now/table/incident", auth,
                                    f"assignment_group.name={_group()}^active=true{OPEN_FILTER}^ORDERBYpriority",
-                                   "number,priority,state,short_description"))
-        new = [{"incident": r["incident"], "priority": r["priority"], "status": r["status"]}
+                                   "number,priority,state,short_description,cmdb_ci,assigned_to"))
+        new = [{"incident": r["incident"], "priority": r["priority"], "status": r["status"],
+                "ci": r["ci"], "assignee": r["assignee"], "sn_state": r["sn_state"]}
                for r in map(to_row, found) if r["incident"] not in known]
     return {"tickets": tickets, "new": new}
 
@@ -287,6 +318,7 @@ def to_row(t):
         "root_cause": rca if resolved else "",
         "fix": fix if resolved else "",
         "snow_resolved": resolved,
+        "parent": _s(t.get("parent_incident")).upper(),   # set when the teams link tickets in ServiceNow
     }
 
 

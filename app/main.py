@@ -47,6 +47,8 @@ class Row(BaseModel):
     assignee: str = ""
     previous_assignee: str = ""  # who had it before the handover
     sn_state: str = ""          # state in ServiceNow (New, In Progress, On Hold...), set by sync
+    noted: str = ""             # work note that filled next_action, so typed text is never overwritten
+    parent: str = ""            # main incident when this one is part of the same problem
     state: Literal["open", "resolved"] = "open"
     root_cause: str = ""
     fix: str = ""
@@ -78,6 +80,10 @@ class ShiftIn(BaseModel):
         if len(nums) != len(set(nums)):
             raise ValueError("Same incident number appears twice in this shift")
         return self
+
+
+class NumbersIn(BaseModel):
+    numbers: list[str]
 
 
 class DraftIn(BaseModel):
@@ -269,6 +275,20 @@ def briefing(body: BriefIn):
 def trends(days: int = Query(90, ge=7, le=insights.MAX_DAYS)):
     """Problems that keep coming back. Read only."""
     return _sn_errors(insights.trends, days)
+
+
+@app.post("/resolved")
+def save_resolved(body: NumbersIn):
+    """Tickets ServiceNow resolved are written to Confluence under the shift they were resolved in."""
+    done = _sn_errors(drafts.publish_resolved, body.numbers[:200])
+    if done:
+        insights.clear_cache()
+    return {"published": done}
+
+
+@app.get("/roster/{shift}")
+def read_roster(shift: str):
+    return {"team": _sn_errors(drafts.roster, _shift(shift))}
 
 
 @app.get("/health")

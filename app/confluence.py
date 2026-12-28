@@ -87,12 +87,60 @@ def _section(r):
     return "Open"
 
 
+def _listed_priorities():
+    """Priorities shown on the page. The others are still stored with the page, so they keep their owner."""
+    raw = os.environ.get("CONF_PRIORITIES", "P1,P2")
+    return {p.strip().upper() for p in raw.split(",") if p.strip()}
+
+
+def _group(rows):
+    """(rows to show, rows left out). Related tickets (row["parent"]) fold into their main ticket."""
+    mains = {r["incident"]: r for r in rows if not r.get("parent")}
+    def folded(r):    # an open ticket never folds under a closed one, it needs its own line
+        main = mains.get(r.get("parent"))
+        return bool(main) and (_section(main) != "Closed" or _section(r) == "Closed")
+
+    related = {}
+    for r in rows:
+        if folded(r):
+            related.setdefault(r["parent"], []).append(r)
+    shown, left_out = [], []
+    wanted = _listed_priorities()
+    for r in rows:
+        if folded(r):
+            continue
+        kids = related.get(r["incident"], [])
+        if any(x["priority"] in wanted for x in [r, *kids]):
+            shown.append({**r, "related": [k["incident"] for k in kids]})
+        else:
+            left_out += [r, *kids]
+    return shown, left_out
+
+
+def _left_out_note(rows):
+    open_ = [r for r in rows if _section(r) != "Closed"]
+    if not open_:
+        return ""
+    owners = {}
+    for r in open_:
+        name = (r.get("assignee") or "").strip() or UNASSIGNED
+        owners[name] = owners.get(name, 0) + 1
+    who = ", ".join(f"{_cell(n)} {c}" for n, c in sorted(owners.items()))
+    return (f"<p><em>{len(open_)} lower priority ticket(s) also handed over, not listed here ({who}). "
+            f"See ServiceNow.</em></p>")
+
+
 def _table(rows):
     out = ["<table><tbody><tr><th>Priority</th><th>Incident Number</th><th>State</th>"
            "<th>Configuration Item</th><th>Current Status</th>"
            "<th>Next Action</th><th>Assigned To</th></tr>"]
     for r in rows:
         status = _cell(r.get("status"))
+        if r.get("related"):
+            status += (f"<br/><strong>{len(r['related'])} related ticket(s), same problem:</strong> "
+                       f"{_cell(', '.join(r['related']))}")
+        if r.get("progress") and r.get("state") != "resolved":
+            status += f"<br/><em>{_cell(r['progress'])}</em>"
         if r.get("state") == "resolved":
             status += (f"<br/><strong>RESOLVED.</strong> "
                        f"<strong>Root cause:</strong> {_cell(r.get('root_cause'))}<br/>"
@@ -113,10 +161,12 @@ def _render(data):
         if rows is None:
             parts.append("<p>No entries yet.</p>")
             continue
+        shown, left_out = _group(rows)
         for sec in SECTIONS:
-            picked = [r for r in rows if _section(r) == sec]
+            picked = [r for r in shown if _section(r) == sec]
             parts.append(f"<h3>{sec} ({len(picked)})</h3>")
             parts.append(_table(picked) if picked else "<p>None</p>")
+        parts.append(_left_out_note(left_out))
     return "".join(parts)
 
 
@@ -292,8 +342,16 @@ def update_shift(day, shift, change):
     raise Conflict()
 
 
+def keep_resolved(current, rows):
+    """rows, plus the tickets ServiceNow already closed on this shift. The app no longer lists those,
+    so a save from the screen must not remove them."""
+    have = {r["incident"] for r in rows}
+    return rows + [r for r in current if r.get("state") == "resolved" and r["incident"] not in have
+                   and (r.get("sn_state") or "").strip().lower() in CLOSED_SN_STATES]
+
+
 def save_shift(day, shift, rows):
-    return update_shift(day, shift, lambda _cur, _carried: rows)
+    return update_shift(day, shift, lambda cur, _carried: keep_resolved(cur, rows))
 
 
 

@@ -43,6 +43,9 @@ time.sleep(1.5)
 
 from fastapi.testclient import TestClient          # noqa: E402
 from app import confluence as cf, servicenow as sn, sync  # noqa: E402
+
+os.environ["SN_TZ"] = "UTC"                        # the expected times are in UTC, whatever .env says
+os.environ["CONF_PRIORITIES"] = "P1,P2,P3,P4"      # the checks below look for every row on the page
 from app.main import app                           # noqa: E402
 
 c = TestClient(app)
@@ -453,5 +456,63 @@ ok("resolved without a cause: closed in the draft, asked for before completing",
 r = c.post(f"/sync/{D}/Night/preview", json={"rows": [{**by["INC0060001"], "state": "open", "root_cause": "", "fix": ""}]})
 ok("sync notices late resolutions too", r.json()["resolved"] == ["INC0060001"])
 sn._query = real_query
+
+from app import draft as drafts_mod  # noqa: E402
+
+# ---- unassigned tickets get an owner without anyone clicking
+os.environ["SN_WRITEBACK"] = "1"
+fsn.INCIDENTS[:] = [inc("INC0096001", "2 - High", "Link down", "Router", "Surya"),
+                    inc("INC0096002", "2 - High", "VPN down", "Router", ""),
+                    inc("INC0096003", "4 - Low", "Mouse", "Laptop", "")]
+fsn.MEMBERS.clear(); fsn.MEMBERS.update({"Surya": "u1", "Varsha": "u2"}); fsn.PATCHES.clear()
+real_roster, drafts_mod.roster = drafts_mod.roster, lambda shift: ["Surya", "Varsha"]
+done = drafts_mod.assign_new()
+ok("new tickets assigned: same CI to the same person, the rest by load",
+   done == {"INC0096002": "Surya", "INC0096003": "Varsha"})
+ok("owned tickets are left alone", [p[0] for p in fsn.PATCHES] == ["id-INC0096002", "id-INC0096003"])
+drafts_mod.roster = real_roster
+os.environ["SN_WRITEBACK"] = "0"
+fsn.INCIDENTS[:] = [inc("INC0097001", "1 - Critical", "Db down", "Db", "Surya")]
+fsn.INCIDENTS[0]["work_notes"] = "2027-05-04 09:00:00 - Asha R (Work notes)\nRestarting the node\n\n"
+noted = [{"incident": "INC0097001", "next_action": ""}, {"incident": "INC0097001", "next_action": "Call the vendor"}]
+for r in noted:
+    drafts_mod.add_progress([r])
+ok("work note fills an empty next action", noted[0]["next_action"] == "Restarting the node")
+ok("typed next action is kept, note goes under the status",
+   noted[1]["next_action"] == "Call the vendor" and "Restarting the node" in noted[1]["progress"])
+
+# ---- resolved in ServiceNow goes to the shift it was resolved in
+os.environ["SHIFT_TZ"] = "Asia/Kolkata"
+when = drafts_mod.datetime(2027, 8, 10, 5, 0, tzinfo=drafts_mod.sync._zone("SHIFT_TZ", "UTC"))
+ok("after midnight belongs to the night before",
+   drafts_mod.shift_of(when) == (drafts_mod.date(2027, 8, 9), "Night"))
+fsn.INCIDENTS[:] = [inc("INC0095001", "1 - Critical", "Db down", "Db", "Asha")]
+fsn.INCIDENTS[0].update(state="Resolved", resolved_at="2027-08-10 05:00:00", close_code="Disk full", close_notes="Cleared logs")
+day = drafts_mod.date(2027, 8, 10)          # 05:00 UTC is 10:30 in India: the Morning shift
+cf.save_shift(day, "Morning", [{"incident": "INC0095002", "priority": "P1", "ci": "Net", "status": "Still open",
+                                "assignee": "Ben", "state": "open"}])
+done = drafts_mod.publish_resolved(["INC0095001"])
+got = {r["incident"]: r["state"] for r in cf.load_day(day)["shifts"]["Morning"]}
+ok("resolved ticket is saved under its shift, open ones stay",
+   done == ["INC0095001"] and got == {"INC0095001": "resolved", "INC0095002": "open"})
+cf.save_shift(day, "Morning", [r for r in cf.load_day(day)["shifts"]["Morning"] if r["state"] == "open"])
+ok("saving the screen keeps the closed ticket", len(cf.load_day(day)["shifts"]["Morning"]) == 2)
+
+# ---- page shows P1/P2 only, related tickets fold into one line
+os.environ["CONF_PRIORITIES"] = "P1,P2"
+row = lambda n, p, **kw: {"incident": n, "priority": p, "ci": "Router", "status": "Link down", "assignee": "Asha",
+                          "state": "open", **kw}
+body = cf._render({"shifts": {"Morning": [row("INC0090001", "P1"), row("INC0090002", "P1", parent="INC0090001"),
+                                          row("INC0090003", "P3")], "Afternoon": None, "Night": None}})
+ok("page: low priority is counted, not listed", "INC0090003" not in body and "1 lower priority ticket(s)" in body)
+ok("page: related ticket folds into the main one",
+   body.count("<tr><td>P1</td>") == 1 and "1 related ticket(s)" in body and "INC0090002" in body)
+body = cf._render({"shifts": {"Morning": [row("INC0090001", "P1", state="resolved"),
+                                          row("INC0090002", "P1", parent="INC0090001")],
+                              "Afternoon": None, "Night": None}})
+ok("page: open ticket stays listed when its main one is resolved", body.count("<tr><td>P1</td>") == 2)
+grouped = [row("INC0090001", "P1", assignee=""), row("INC0090002", "P1", assignee="", parent="INC0090001")]
+drafts_mod.auto_assign(grouped, ["Ben", "Cara"])
+ok("auto-assign: related tickets go to the same person", grouped[0]["assignee"] == grouped[1]["assignee"] != "")
 
 print("ALL GOOD")
