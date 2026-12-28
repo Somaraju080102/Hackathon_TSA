@@ -810,6 +810,14 @@ ok("history: ticket without CI matches on the description", j["scope"] == "simil
 ok("history: no match is an empty answer", c.get("/insights", params={"text": "zebra"}).json()["total"] == 0)
 ok("history: 90 days reaches further back", c.get("/insights", params={"ci": "Payroll", "days": 90}).json()["total"] == 6)
 ok("history: bad period -> 422", c.get("/insights?days=9999").status_code == 422)
+b = c.post("/briefing", json={"tickets": [
+    {"incident": "INC0050005", "ci": "payroll", "status": "Payroll slow"},
+    {"incident": "INC0059999", "status": "zebra"}]}).json()
+ok("briefing: known problem gets a likely fix", b["INC0050005"]["total"] >= 1 and b["INC0050005"]["action"])
+ok("briefing: ticket without history is left out", "INC0059999" not in b)
+spots = c.get("/trends").json()["spots"]
+ok("trends: repeating problems, biggest first",
+   all(s["count"] >= 3 for s in spots) and [s["count"] for s in spots] == sorted((s["count"] for s in spots), reverse=True))
 ok("history: no sample data unless asked", j["sample"] == 0)
 insights.clear_cache()
 os.environ["SN_PASS"] = "wrong"

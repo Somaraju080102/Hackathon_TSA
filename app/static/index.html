@@ -114,10 +114,25 @@
     .load { display: grid; grid-template-columns: 170px 1fr 110px; gap: 10px; align-items: center; margin: 3px 0; }
     .meter { height: 8px; background: #ebecf0; border-radius: 4px; }
     .meter i { display: block; height: 8px; background: var(--blue); border-radius: 4px; }
+    header small { font-weight: 400; font-size: 13px; opacity: .85; margin-left: 10px; }
+    #start:empty { display: none; }
+    #start { margin-bottom: 14px; }
+    #start .tiles { margin-bottom: 12px; }
+    #start .tile { border-radius: 8px; color: var(--muted); }
+    #start .tile b { color: var(--text); }
+    #start .tile.hot b { color: #de350b; }
+    .focus { display: flex; gap: 12px; align-items: center; border: 1px solid var(--line); border-radius: 8px;
+             padding: 10px 14px; margin-bottom: 8px; }
+    .focus > div { flex: 1; min-width: 0; }
+    .why { font-size: 12px; color: #974f0c; font-weight: 600; }
+    .hint { margin-top: 4px; font-size: 12px; background: #eae6ff; color: #403294; border-radius: 4px;
+            padding: 4px 8px; cursor: pointer; }
+    .hist .fix.best { border: 2px solid #36b37e; background: #f3fdf8; }
+    .best-label { color: #006644; font-size: 12px; font-weight: 700; text-transform: uppercase; }
   </style>
 </head>
 <body>
-  <header>Shift Handover</header>
+  <header>Shift Handover<small>Hands over the tickets, and how they were fixed before</small></header>
   <main>
 
     <div class="panel" id="board" style="display:none">
@@ -175,6 +190,7 @@
         </div>
       </div>
       <div id="checks" class="draft-only"></div>
+      <div id="start"></div>
 
       <div class="wrap">
         <table>
@@ -195,6 +211,17 @@
         </table>
       </div>
       <div id="empty" class="empty" style="display:none">No incidents for this shift. Click "Pull from ServiceNow" or "+ Add incident".</div>
+    </div>
+
+    <div class="panel">
+      <h2>New problem? Ask the history</h2>
+      <div class="bar">
+        <input id="ask" placeholder="Describe it, e.g. tomcat not starting" style="max-width:480px">
+        <button class="primary" onclick="ask()">How was this fixed?</button>
+        <span class="spacer"></span>
+        <button onclick="trouble()">What keeps coming back?</button>
+      </div>
+      <div id="answer"></div>
     </div>
 
     <div class="panel">
@@ -446,7 +473,8 @@ function typing() {
 
 function applyLive() {
   if (!waiting || $("tbody").inert) return;     // not while a save or pull is running
-  const before = live, news = [];
+  const before = live, news = [], wasDirty = dirty;
+  let closedOrReopened = false;
   live = waiting.tickets;
   newOnes = waiting.new.filter(n => !rows.some(r => ticketNo(r) === n.incident));
   waiting = null;
@@ -469,13 +497,13 @@ function applyLive() {
       r.assignee = t.assignee || r.assignee;
       r.status = r.status.replace(/\s*\[Resolved in ServiceNow:[^\]]*\]/, "");
       picked.delete(r);
-      changed = true;
+      changed = closedOrReopened = true;
       news.push(`${num} was resolved in ServiceNow${t.resolved_by ? " by " + t.resolved_by : ""}.` +
                 (r.root_cause && r.fix ? "" : " Root cause or fix is missing, please add it."));
     } else if (!t.resolved && !isOpen(r) && wasClosed) {
       r.state = "open";
       if (draft && !team.includes(r.assignee)) { r.previous_assignee = r.assignee; r.assignee = NOBODY; }
-      changed = true;
+      changed = closedOrReopened = true;
       news.push(`${num} was reopened in ServiceNow.`);
     }
   });
@@ -486,6 +514,12 @@ function applyLive() {
   // redraw only for news, so opened history and Teams threads stay open; otherwise just move the ages on
   if (changed || JSON.stringify(before) !== JSON.stringify(live)) render();
   else document.querySelectorAll("#tbody .live").forEach(box => box.replaceWith(liveInfo(box.row)));
+  // Resolved or reopened in ServiceNow is saved straight away, unless someone has unsaved edits
+  // or a root cause or fix is still missing.
+  if (closedOrReopened && saved && !draft && !wasDirty &&
+      rows.every(r => isOpen(r) || ((r.root_cause || "").trim() && (r.fix || "").trim()))) {
+    save().then(ok => { if (ok) setMsg(`${news.join(" ")} Saved to Confluence.`, "ok"); });
+  }
 }
 
 function showArrived() {
@@ -846,7 +880,7 @@ function render() {
     if (r.opened_at && age(r.opened_at) && !(isOpen(r) && live[ticketNo(r)])) info.append(el("div", {textContent: age(r.opened_at)}));
 
     tr.append(pick, el("td", {}, pri), el("td", {}, inc, tags, info), el("td", {}, ci),
-              el("td", {}, st, liveInfo(r)), el("td", {}, up), el("td", {}, na), owner, actions);
+              el("td", {}, st, liveInfo(r), fixHint(r)), el("td", {}, up), el("td", {}, na), owner, actions);
     tb.append(tr);
 
     if (resolved) {
@@ -865,6 +899,78 @@ function render() {
   renderDraft();
   renderBoard();
   loadPastFixes();
+  renderStart();
+  loadBrief();
+}
+
+// ---------- briefing: what needs attention, and what fixed it before ----------
+let brief = {};            // incident -> likely fix from past incidents
+let briefAsked = "";
+let briefLate = false;     // the answer came while someone was typing
+
+async function loadBrief() {
+  const tickets = rows.filter(r => isOpen(r) && r.incident.trim() && r.status.trim())
+    .map(r => ({incident: r.incident.trim().toUpperCase(), ci: r.ci, status: r.status}));
+  const key = tickets.map(t => t.incident).join();
+  if (key === briefAsked) return;
+  briefAsked = key;
+  if (!tickets.length) return;
+  const {ok, data} = await send("/briefing", "POST", {tickets});
+  if (!ok || key !== briefAsked) return;       // without history the page works as before
+  brief = data;
+  if (typing()) briefLate = true; else render();
+}
+
+const briefOf = r => brief[r.incident.trim().toUpperCase()];
+
+function fixText(b) {
+  if (!b.action) return "no written fix yet";
+  const what = b.action === "Other fix" ? b.fix : b.action;
+  return `${what} (${b.count} of ${b.with_fix}` + (b.minutes === null ? ")" : `, ~${fmtMins(b.minutes)})`);
+}
+
+function fixHint(r) {
+  const b = isOpen(r) && briefOf(r);
+  if (!b) return "";
+  return el("div", {className: "hint", title: "Show how it was solved before", onclick: () => openHistory(r),
+    textContent: `Seen ${b.total}\u00d7 before \u00b7 Try: ${fixText(b)}` +
+      (b.who ? ` \u00b7 Ask ${b.who}` : "") + (b.sample ? " \u00b7 includes sample data" : "")});
+}
+
+// Why a ticket should be looked at first, and how much each reason counts
+function urgency(r) {
+  const b = briefOf(r), why = [];
+  let score = WEIGHT[r.priority] * 10;
+  if (r.priority <= "P2") why.push(r.priority === "P1" ? "Critical" : "High priority");
+  if (isStuck(r)) { score += 8; why.push("No work note for a day"); }
+  if (isNobody(r)) { score += 5; why.push("Nobody owns it"); }
+  if (b && b.total >= 3) { score += 4; why.push(`Repeating: ${b.total} similar in ${b.days} days`); }
+  return {score, why};
+}
+
+function renderStart() {
+  const box = $("start"), open = rows.filter(isOpen);
+  box.replaceChildren();
+  if (!open.length) return;
+  const tile = (n, label, hot) => el("div", {className: "tile" + (hot && n ? " hot" : "")}, el("b", {textContent: n}), label);
+  box.append(el("div", {className: "tiles"},
+    tile(open.length, "Open tickets"),
+    tile(open.filter(r => r.priority <= "P2").length, "P1 / P2", true),
+    tile(open.filter(isNobody).length, "Without an owner", true),
+    tile(open.filter(r => (briefOf(r) || {}).action).length, "With a known fix")));
+  box.append(el("h2", {textContent: "Start here"}));
+  open.map(r => ({r, ...urgency(r)})).sort((a, b) => b.score - a.score).slice(0, 3).forEach(({r, why}) => {
+    const b = briefOf(r);
+    box.append(el("div", {className: "focus"},
+      el("span", {className: "badge " + r.priority.toLowerCase(), textContent: r.priority}),
+      el("div", {},
+        el("div", {}, el("strong", {textContent: r.incident + "  "}), r.status),
+        el("div", {className: "why", textContent: why.join(" \u00b7 ")}),
+        el("div", {className: "muted", textContent: b
+          ? `Likely fix: ${fixText(b)}` + (b.who ? `. Ask ${b.who}.` : "")
+          : "New problem, no history yet."})),
+      el("button", {textContent: "History", onclick: () => openHistory(r)})));
+  });
 }
 
 // ---------- history: how were incidents like this one solved before? ----------
@@ -956,13 +1062,14 @@ function historyRow() {
     "If the cause is the same each time, consider raising a problem record for a permanent fix."}));
 
   if (top) box.append(el("h3", {textContent: "What worked, most common first"}));
-  d.fixes.forEach(f => {
-    const it = f.example;
+  d.fixes.forEach((f, n) => {
+    const it = f.example, best = n === 0 && f.action !== "Other fix";
     const facts = [`used in ${f.count} of ${d.with_fix}`];
     if (f.minutes !== null) facts.push(`typically ${fmtMins(f.minutes)}`);
     facts.push(`last on ${fmtDate(f.last_day)}`);
-    box.append(el("div", {className: "fix"},
+    box.append(el("div", {className: "fix" + (best ? " best" : "")},
       el("div", {},
+        best ? el("div", {className: "best-label", textContent: "Try this first"}) : "",
         el("div", {}, el("strong", {textContent: f.action}), el("span", {className: "muted", textContent: "  " + facts.join(" · ")})),
         el("div", {className: "line"}, el("b", {textContent: "Closest example: "}), incidentRef(it), ` ${it.problem}`),
         ...[line("Root cause", it.root_cause), line("Fix", it.fix)].filter(Boolean)),
@@ -970,7 +1077,7 @@ function historyRow() {
   });
 
   if (d.incidents.length) {
-    const list = el("details", {}, el("summary", {textContent: d.with_fix > d.incidents.length
+    const list = el("details", {open: true}, el("summary", {textContent: d.with_fix > d.incidents.length
       ? `Closest ${d.incidents.length} of ${d.with_fix} solved incidents` : `All ${d.with_fix} solved incidents with a fix`}));
     d.incidents.forEach(it => list.append(el("div", {className: "result", style: "background:#fff"},
       el("div", {className: "rhead"}, el("span", {className: "badge " + it.priority.toLowerCase(), textContent: it.priority}),
@@ -1117,6 +1224,7 @@ async function save() {
   setMsg("Saved.", "ok");
   $("note").textContent = "";
   clearDirty();
+  return true;
 }
 
 function line(label, text) {
@@ -1145,6 +1253,49 @@ function resultCard(it) {
   return card;
 }
 
+const note = text => el("div", {className: "empty", textContent: text});
+
+async function getJson(url) {
+  $("answer").replaceChildren(note("Checking past incidents..."));
+  try {
+    const r = await fetch(url);
+    if (r.ok) return await r.json();
+  } catch (e) { /* shown below */ }
+  $("answer").replaceChildren(note("Could not load the history."));
+  return null;
+}
+
+async function ask() {
+  const text = $("ask").value.trim();
+  if (!text) return;
+  const d = await getJson("/insights?" + new URLSearchParams({text, days: 90, scope: "similar"}));
+  if (!d) return;
+  const box = $("answer");
+  box.replaceChildren(...d.warnings.map(note));
+  if (!d.fixes.length) { box.append(note("Nothing like this was solved in the last 90 days.")); return; }
+  d.fixes.filter((f, i) => d.fixes.findIndex(x => x.example.incident === f.example.incident) === i).slice(0, 3).forEach((f, n) => box.append(el("div", {className: "result"},
+    el("div", {className: n ? "" : "best-label", textContent: n ? "Also worked" : "Try this first"}),
+    el("div", {}, el("strong", {textContent: f.action}), el("span", {className: "muted",
+      textContent: `  worked ${f.count} of ${d.with_fix}` + (f.minutes === null ? "" : `, typically ${fmtMins(f.minutes)}`)})),
+    ...[line("Example", f.example.problem), line("Root cause", f.example.root_cause), line("Fix", f.example.fix),
+        line("Solved by", f.example.assignee)].filter(Boolean),
+    f.example.sample ? el("span", {className: "tag sample", textContent: "Sample"}) : "")));
+}
+
+async function trouble() {
+  const d = await getJson("/trends");
+  if (!d) return;
+  const box = $("answer");
+  box.replaceChildren(...d.warnings.map(note));
+  if (!d.spots.length) { box.append(note("No problem came back 3 or more times in the last 90 days.")); return; }
+  d.spots.forEach(s => box.append(el("div", {className: "result"},
+    el("div", {}, el("strong", {textContent: `${s.count}\u00d7  ${s.title}`})),
+    el("div", {className: "muted", textContent: [s.ci, `${s.last_30} in the last 30 days`,
+      s.hours ? `${s.hours} hours spent` : "", s.action && `usual fix: ${s.action}`,
+      s.sample ? "includes sample data" : ""].filter(Boolean).join(" \u00b7 ")}),
+    el("div", {className: "why", textContent: "Raise a problem record to fix the cause for good."}))));
+}
+
 async function search() {
   const results = $("results");
   const term = $("q").value.trim();
@@ -1161,13 +1312,18 @@ async function search() {
   r.data.forEach(it => results.append(resultCard(it)));
 }
 
-$("tbody").addEventListener("input", () => { markDirty(); renderChecks(); renderBoard(); });
+$("tbody").addEventListener("input", () => { markDirty(); renderChecks(); renderBoard(); renderStart(); });
 $("person").addEventListener("keydown", e => { if (e.key === "Enter") addPeople(); });
-$("tbody").addEventListener("change", () => { markDirty(); renderBoard(); loadPastFixes(); });
-$("tbody").addEventListener("focusout", () => setTimeout(() => { if (waiting && !typing()) applyLive(); }, 200));
+$("tbody").addEventListener("change", () => { markDirty(); renderBoard(); loadPastFixes(); renderStart(); });
+$("tbody").addEventListener("focusout", () => setTimeout(() => {
+  if (typing()) return;
+  if (waiting) applyLive();
+  if (briefLate) { briefLate = false; render(); }
+}, 200));
 setInterval(checkLive, LIVE_EVERY);
 document.addEventListener("visibilitychange", checkLive);     // coming back from the ServiceNow tab
 $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+$("ask").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); draft ? saveDraft() : save(); }
 });

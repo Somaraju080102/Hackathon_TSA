@@ -144,6 +144,16 @@ def _dicts(rows):
     return None if rows is None else [r.model_dump() for r in rows]
 
 
+class BriefTicket(BaseModel):
+    incident: str
+    ci: str = ""
+    status: str = ""
+
+
+class BriefIn(BaseModel):
+    tickets: list[BriefTicket]
+
+
 def _day(s):
     try:
         return date.fromisoformat(s)
@@ -343,6 +353,18 @@ def past_fix(body: PastFixIn):
         return teams.search([t.model_dump() for t in body.tickets])
     except teams.TeamsError as e:
         raise HTTPException(502, str(e))
+
+
+@app.post("/briefing")
+def briefing(body: BriefIn):
+    """The likely fix for each open ticket, from past incidents. Read only."""
+    return _sn_errors(insights.briefing, [t.model_dump() for t in body.tickets[:100]])
+
+
+@app.get("/trends")
+def trends(days: int = Query(90, ge=7, le=insights.MAX_DAYS)):
+    """Problems that keep coming back. Read only."""
+    return _sn_errors(insights.trends, days)
 
 
 @app.get("/health")
